@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "rbp-pipeline: sequence-based RNA-binding protein binding-site analysis from eCLIP peaks"
+type: software
+authors:
+  - family-names: Naik
+    given-names: Akhilesh
+version: 0.9.0
+date-released: 2026-11-28
+license: MIT
+repository-code: "https://github.com/akhilesh1904-bioinfo/rbp-analysis-pipeline"
+abstract: >-
+  Trains and evaluates CNN and k-mer logistic-regression models of RNA-binding protein
+  binding from ENCODE eCLIP peaks, with negatives matched to each peak for length,
+  chromosome, strand, GC or dinucleotide composition, region class and expression;
+  chromosome-held-out evaluation with grouped bootstrap confidence intervals and
+  composition baselines; model interpretation (in-silico mutagenesis, learned motifs,
+  STREME and Tomtom); and reuse of trained models on new data.
+keywords:
+  - eCLIP
+  - RNA-binding proteins
+  - deep learning
+  - bioinformatics
+  - motif discovery

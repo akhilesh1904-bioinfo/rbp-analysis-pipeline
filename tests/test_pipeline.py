@@ -88,6 +88,16 @@ def test_full_pipeline_from_config(synthetic_config, strategy):
     for fig in ("interp_position_importance", "interp_top_sequences", "interp_cnn_filters", "interp_cnn_kmers",
                 "interp_lr_kmers"):
         assert (out / "figures" / f"{fig}.png").exists(), fig
+    assert (idir / "learned_motifs.meme").exists() and (idir / "learned_motifs.jaspar").exists()
+
+    # Self-contained HTML report: every section, figures embedded, no external files referenced
+    report = (out / "SYN_report.html").read_text()
+    for anchor in ('id="summary"', 'id="warnings"', 'id="data"', 'id="performance"', 'id="interpretation"',
+                   'id="predictions"', 'id="methods"', 'id="reproducibility"'):
+        assert anchor in report, anchor
+    assert report.count("data:image/png;base64,") >= 10 and 'src="figures/' not in report
+    assert (out / "figures" / "composition.png").exists()
+    assert "Dinucleotide composition" in report and "chr21" in report
 
 
 @needs_tools
@@ -136,6 +146,13 @@ def test_make_regions_cli(synthetic_dataset, capsys):
     rows = (d["tmp"] / "regions" / "mini.exonic.stranded.bed").read_text().splitlines()
     assert "chr21\t999\t5000\texonic\t0\t+" in rows and "chr21\t12000\t20000\texonic\t0\t-" in rows
     assert "genic" in capsys.readouterr().out
+
+
+@needs_tools
+def test_html_report_can_be_switched_off(synthetic_config):
+    cfg_path, d = synthetic_config
+    res = run(load_config(cfg_path, ["steps.html_report=false", "steps.interpretation=false", "model.epochs=2"]))
+    assert "html_report" not in res and not (d["tmp"] / "results" / "SYN" / "SYN_report.html").exists()
 
 
 @needs_tools
@@ -340,6 +357,9 @@ def test_saved_models_predict_and_evaluate(synthetic_config, capsys):
     ev_out = d["tmp"] / "results" / "SYN_EVAL"
     assert (ev_out / "SYN_EVAL_metrics.json").exists() and (ev_out / "SYN_EVAL_test_predictions.csv").exists()
     assert json.loads((ev_out / "SYN_EVAL_metrics.json").read_text())["models"]["name"] == "SYN"
+    ev_report = (ev_out / "SYN_EVAL_report.html").read_text()
+    assert "Model evaluation: SYN_EVAL" in ev_report and "own test set" in ev_report
+    assert 'id="interpretation"' not in ev_report
 
     assert main(["predict", "--model", str(d["tmp"]), "--input", str(d["peaks_bed"]), "--out", "x"]) == 1
     assert "model_card.json" in capsys.readouterr().err

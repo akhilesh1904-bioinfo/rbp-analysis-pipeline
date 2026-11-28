@@ -15,7 +15,7 @@ For each protein the pipeline:
 7. Validates the **genome build** (GRCh38 vs GRCh37 by chr1 length) and flags peaks that run past chromosome ends
 8. Annotates peaks as UTR / exonic / intronic / intergenic, **strand-aware**
 9. **Interprets the models**: in-silico mutagenesis (or saliency) on held-out test peaks, aggregated by position and k-mer; CNN filter motifs; top logistic-regression k-mers; known-motif enrichment; de novo motifs with **STREME** and comparison with known RBP motifs by **Tomtom**; optional **g:Profiler** enrichment of bound genes against an explicit background
-10. Writes a predictions table, figures, metrics, a run log, a Word report, full run metadata and the trained models, which `rbp-pipeline predict` and `rbp-pipeline evaluate` reuse on new data
+10. Writes a **self-contained HTML report** (all figures embedded, with a warnings box for anything that undermines the result), a predictions table, figures, metrics, a run log, an optional Word report, full run metadata and the trained models, which `rbp-pipeline predict` and `rbp-pipeline evaluate` reuse on new data
 
 ## Installation
 
@@ -47,6 +47,17 @@ rbp-pipeline run my_protein.yaml --set negatives.strategy=shuffle --set name=MY_
 
 See [`example/config.yaml`](example/config.yaml) for a real configuration and [`config/default.yaml`](config/default.yaml) for every option.
 
+| Command | What it does |
+|---|---|
+| `rbp-pipeline run CONFIG` | the whole analysis: negatives, training, evaluation, interpretation, reports, saved models |
+| `rbp-pipeline validate CONFIG` | check every setting and input file without running |
+| `rbp-pipeline default-config` | print a commented config template |
+| `rbp-pipeline make-regions --gtf GTF --out-dir DIR` | stranded UTR / exonic / intronic region BEDs for negatives |
+| `rbp-pipeline predict --model RUN_DIR --input BED --out DIR` | score any BED with a run's saved models |
+| `rbp-pipeline evaluate CONFIG --model RUN_DIR` | test a run's models on another dataset (e.g. another cell line) without retraining |
+
+Start with **`<name>_report.html`** in the results folder: one file with the headline numbers, a warnings box, negatives QC, all metrics and figures, what the models learned, the top held-out peaks, methods and the exact configuration.
+
 ### Reference files
 
 | File | Use | How to get it |
@@ -70,6 +81,7 @@ Results go to `<output_dir>/<name>/`:
 
 | File | Contents |
 |---|---|
+| `<name>_report.html` | self-contained report (open in any browser; figures embedded, so it can be emailed or archived as one file) |
 | `<name>_predictions.csv` | every peak with CNN/LR scores, `split`, `seen_in_training`, region and gene |
 | `<name>_metrics.json` / `.csv` | all test metrics with 95% CIs, paired model comparisons, seed mean ± SD, leakage summary |
 | `leakage_flags.csv` | val/test sequences resembling training sequences, with the reason |
@@ -79,7 +91,7 @@ Results go to `<output_dir>/<name>/`:
 | `figures/` | ROC and precision-recall curves (with GC baseline), calibration, confusion matrices, score distributions, CNN training curve |
 | `interpretation/` | CNN position and k-mer importance, filter motifs (`.meme`), LR k-mer coefficients, known-motif enrichment, STREME motifs, Tomtom matches, g:Profiler results, `interpretation_summary.json` |
 | `figures/interp_*.png` | importance profile around the peak centre, per-base importance logos for top test peaks, CNN filter logos, top CNN and LR k-mers, STREME motif logos |
-| `<name>_report.docx` | summary report with interpretation and methods |
+| `<name>_report.docx` | Word summary report (needs Node.js; `steps.report`) |
 | `pipeline.log`, `run_info.json` | full log; exact config and software versions |
 | `<name>_cnn.pt`, `<name>_lr.joblib`, `<name>_composition.joblib`, `model_card.json` | saved models and what is needed to reuse them (`rbp-pipeline predict` / `evaluate`) |
 | `positives.fa`, `negatives.fa`, `*_negatives.bed` | intermediate data |
@@ -199,6 +211,7 @@ The interpretation step (`steps.interpretation`, on by default) asks what sequen
 | Known motifs (IUPAC, Fisher test, BH) | all positives vs matched negatives | `known_motif_enrichment.csv` |
 | STREME de novo motifs (RNA alphabet) | all positives vs matched negatives | `streme_motifs.csv`, `streme/` |
 | Tomtom against a motif database | STREME motifs + CNN filters | `tomtom_best_matches.csv` |
+| PWM export of every learned motif | STREME motifs + CNN filters | `learned_motifs.meme`, `learned_motifs.jaspar` (for Tomtom, FIMO, JASPAR tools) |
 | g:Profiler (GO, KEGG, Reactome) | genes with peaks vs background | `enrichment_gprofiler.csv` |
 
 Notes:
@@ -231,7 +244,8 @@ src/rbp_pipeline/
   enrichment.py          g:Profiler gene-set enrichment with an explicit background
   logos.py               sequence logos (matplotlib)
   interpretation.py      runs the interpretation step and writes its tables and figures
-  reporting.py           figures, tables, Word report, run metadata
+  reporting.py           figures, tables, Word report, methods text, run metadata
+  html_report.py         self-contained HTML report, warnings, composition figure
   pipeline.py            runs the steps in order
   cli.py                 `rbp-pipeline` command
 tests/                   pytest suite, including end-to-end runs on synthetic genomes
@@ -254,6 +268,10 @@ python run_rbp_analysis.py --input peaks.bed --name MY_PROTEIN \
     --genome GRCh38.fa --genes-bed exons.bed --window 100 --skip-report
 ```
 
+## Citation
+
+If you use this pipeline, please cite it using [`CITATION.cff`](CITATION.cff) (GitHub's "Cite this repository" button gives APA and BibTeX).
+
 ## License
 
-MIT
+MIT — see [`LICENSE`](LICENSE).

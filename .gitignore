@@ -19,3 +19,5 @@ genome.txt
 _cache/
 *.egg-info/
 .pytest_cache/
+*.log
+.ipynb_checkpoints/

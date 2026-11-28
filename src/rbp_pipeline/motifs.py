@@ -98,6 +98,22 @@ def write_meme(motifs: Sequence[dict], path: Path, alphabet: str = "ACGU") -> Pa
     return Path(path)
 
 
+def write_jaspar(motifs: Sequence[dict], path: Path) -> Path:
+    """
+    JASPAR-format count matrices (rows A C G T, as JASPAR and most motif tools expect for RNA too):
+    counts = frequency x n_sites, rounded.
+    """
+    lines = []
+    for m in motifs:
+        pwm = np.asarray(m["pwm"], dtype=float)
+        n = max(int(m.get("n_sites") or 20), 1)
+        lines.append(f">{m['id']}\t{m.get('alt') or m['id']}")
+        for j, base in enumerate("ACGT"):
+            lines.append(f"{base} [ " + " ".join(f"{int(round(v * n)):>4d}" for v in pwm[:, j]) + " ]")
+    Path(path).write_text("\n".join(lines) + ("\n" if lines else ""))
+    return Path(path)
+
+
 _MATRIX = re.compile(r"letter-probability matrix:(.*)")
 
 
