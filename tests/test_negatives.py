@@ -139,3 +139,15 @@ def test_matching_report_counts_unmatched_peaks():
     assert summary["unmatched_by_chrom"] == {"chr2": 1}
     no_src, _ = matching_report(pos, neg.drop(columns="source_peak"))
     assert "n_unmatched" not in no_src
+
+
+def test_exclusion_bed_merges_pads_and_normalises(tmp_path):
+    from rbp_pipeline.negative_sampling import build_exclusion_bed
+    used, raw, extra = tmp_path / "used.bed", tmp_path / "raw.bed", tmp_path / "extra.bed"
+    used.write_text("chr1\t100\t150\tp0\t0\t+\n")
+    raw.write_text("track name=x\n1\t80\t200\tp0\t0\t+\n1\t500\t520\tlow\t0\t-\n")   # Ensembl naming
+    extra.write_text("chr1\t515\t600\n")
+    out = tmp_path / "excl.bed"
+    info = build_exclusion_bed(out, used, raw, [str(extra)], padding=10, chrom_sizes={"chr1": 590})
+    assert out.read_text().splitlines() == ["chr1\t70\t210", "chr1\t490\t590"]
+    assert info["sources"] == {"peaks used": 1, "input BED": 2, "exclude[0]": 1}

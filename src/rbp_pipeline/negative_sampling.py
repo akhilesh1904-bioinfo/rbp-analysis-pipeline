@@ -6,13 +6,13 @@ import subprocess
 from pathlib import Path
 from bisect import bisect_right
 from collections import defaultdict
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import pandas as pd
 
 from . import PipelineError
 from .annotation import bed_is_stranded
-from .genome import GRCH38_SIZES, VALID_CHROMS, Genome, gc_fraction
+from .genome import GRCH38_SIZES, VALID_CHROMS, Genome, gc_fraction, normalise_chrom
 
 log = logging.getLogger("rbp_pipeline")
 
@@ -24,9 +24,58 @@ def _data_lines(path: Path):
                 yield line
 
 
+def build_exclusion_bed(out_bed: Path, peaks_bed: Path, raw_input: Optional[Path] = None,
+                        extra: Sequence[Union[str, Path]] = (), padding: int = 0,
+                        chrom_sizes: Optional[Dict[str, int]] = None) -> Dict[str, Any]:
+    """
+    Intervals no negative may overlap, on either strand: the peaks used (after windowing),
+    every line of the raw input BED at its original coordinates (including peaks removed by
+    the significance filters), and any extra BEDs (e.g. all peaks from each replicate, before
+    IDR). Each interval is widened by `padding` bp on both sides; the result is merged.
+    """
+    rows: List[Tuple[str, int, int]] = []
+    sources = [("peaks used", peaks_bed)] + ([("input BED", raw_input)] if raw_input else []) + \
+              [(f"exclude[{i}]", Path(p)) for i, p in enumerate(extra)]
+    counts: Dict[str, int] = {}
+    for label, path in sources:
+        n = 0
+        for line in _data_lines(Path(path)):
+            c = line.rstrip("\n").split("\t")
+            if len(c) < 3:
+                continue
+            try:
+                a, b = int(c[1]), int(c[2])
+            except ValueError:
+                continue
+            chrom = normalise_chrom(c[0])
+            if chrom not in VALID_CHROMS or b <= a:
+                continue
+            a, b = max(0, a - padding), b + padding
+            if chrom_sizes and chrom in chrom_sizes:
+                b = min(b, chrom_sizes[chrom])
+            rows.append((chrom, a, b))
+            n += 1
+        counts[label] = n
+    rows.sort()
+    merged: List[List] = []
+    for chrom, a, b in rows:
+        if merged and merged[-1][0] == chrom and a <= merged[-1][2]:
+            merged[-1][2] = max(merged[-1][2], b)
+        else:
+            merged.append([chrom, a, b])
+    out_bed.write_text("".join(f"{c}\t{a}\t{b}\n" for c, a, b in merged))
+    bp = sum(b - a for _, a, b in merged)
+    info = {"sources": counts, "padding": padding, "n_intervals": len(merged), "bp": bp}
+    extra_txt = f", padding {padding} bp" if padding else ""
+    log.info(f"  Excluded from negatives: {len(merged):,} merged intervals ({bp / 1e6:.2f} Mb{extra_txt}; "
+             + ", ".join(f"{k} {v:,}" for k, v in counts.items()) + ")")
+    return info
+
+
 def generate_candidates(peaks_bed: Path, genome: Genome, regions: Union[Path, Dict[str, Path]],
                         out_bed: Path, rounds: int, seed: int, strand_aware: bool = True,
-                        peak_groups: Optional[Dict[str, str]] = None) -> Dict[str, int]:
+                        peak_groups: Optional[Dict[str, str]] = None,
+                        exclude_bed: Optional[Path] = None, header: bool = True) -> Dict[str, int]:
     """
     Place every peak `rounds` times inside candidate regions on its own chromosome (each placement
     lies entirely within a region); column 4 keeps the source peak_id.
@@ -38,11 +87,16 @@ def generate_candidates(peaks_bed: Path, genome: Genome, regions: Union[Path, Di
         each peak is shuffled into regions of its own class (falling back to all classes when its
         class has no regions on that chromosome and strand).
 
+    exclude_bed: intervals placements may not overlap (default: the peaks themselves); see
+        build_exclusion_bed.
+
     bedtools' own -chrom flag is silently ignored when combined with -incl (v2.31), so we
     shuffle one chromosome at a time instead.
     """
     label = "candidate" if rounds > 1 else "matched negative"
-    log.info(f"\n[2/9] Generating {label} regions ({rounds} per peak)...")
+    if header:
+        log.info("\n[2/9] Generating negatives...")
+    log.info(f"  Placing {label} regions ({rounds} per peak)...")
     work = out_bed.parent
 
     chrom_sizes = {c: s for c, s in genome.chrom_sizes().items() if c in VALID_CHROMS}
@@ -98,7 +152,7 @@ def generate_candidates(peaks_bed: Path, genome: Genome, regions: Union[Path, Di
             genome_file.write_text(f"{chrom}\t{chrom_sizes[chrom]}\n")
             chrom_regions.write_text("".join(regs))
             kept, short = _shuffle_contained(peaks, regs, rounds, genome_file, chrom_peaks, chrom_regions,
-                                             peaks_bed, seed + chrom_index[chrom] + 100_000 * sub, chrom)
+                                             exclude_bed or peaks_bed, seed + chrom_index[chrom] + 100_000 * sub, chrom)
             outputs.append("".join(kept))
             n_short += short
     finally:

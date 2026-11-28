@@ -21,6 +21,8 @@ negatives:
   source: gtf                            # stranded UTR / exonic regions built from the GTF
   region_classes: [UTR, exonic]          # mRNA binder; use [intronic] (or add it) for intron binders
   match_region: true                     # each peak's negatives from its own class, same strand
+  # expressed_genes: ~/ref/CELL_LINE_gene_quantifications.tsv   # recommended: negatives only from expressed genes
+  # exclude: [~/ref/MY_PROTEIN_rep1_all_peaks.bed, ~/ref/MY_PROTEIN_rep2_all_peaks.bed]   # unthresholded peaks
 
 split:
   leakage: report

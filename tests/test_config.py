@@ -127,3 +127,23 @@ def test_balance_and_bootstrap_unit_validated(tmp_path):
     with pytest.raises(ConfigError) as e:
         validate(cfg)
     assert "split.balance must be one of" in str(e.value) and "evaluation.bootstrap_unit must be one of" in str(e.value)
+
+
+def test_expression_and_exclude_options_validated_and_resolved(tmp_path):
+    cfg = Config(name="x", input=str(tmp_path / "missing.bed"))
+    cfg.negatives.expressed_genes = str(tmp_path / "nope.txt")
+    cfg.negatives.exclude = "not-a-list"
+    cfg.negatives.exclude_padding = -1
+    with pytest.raises(ConfigError) as e:
+        validate(cfg)
+    msg = str(e.value)
+    for fragment in ("negatives.expressed_genes not found", "needs reference.gtf",
+                     "negatives.exclude must be a list", "negatives.exclude_padding"):
+        assert fragment in msg, fragment
+
+    (tmp_path / "sub").mkdir()
+    cfg_file = tmp_path / "sub" / "c.yaml"
+    cfg_file.write_text("name: x\ninput: p.bed\nnegatives:\n  expressed_genes: [a.tsv, b.tsv]\n  exclude: [r1.bed]\n")
+    loaded = load_config(cfg_file)
+    assert loaded.negatives.expressed_genes == [str(tmp_path / "sub" / "a.tsv"), str(tmp_path / "sub" / "b.tsv")]
+    assert loaded.negatives.exclude == [str(tmp_path / "sub" / "r1.bed")]

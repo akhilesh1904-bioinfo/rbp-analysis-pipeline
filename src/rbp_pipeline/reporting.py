@@ -174,7 +174,7 @@ def save_metrics(results: Dict[str, Any], out_dir: Path, name: str) -> Path:
     """<name>_metrics.json (everything) and <name>_metrics.csv (one row per model x metric)."""
     keys = ("cnn_auc", "lr_auc", "mean_auc", "gc_auc", "negative_strategy", "gc_positive", "gc_negative",
             "n_test", "seeds", "metrics", "comparisons", "seed_summary", "leakage", "interpretation", "negatives_qc",
-            "matching", "balance", "bootstrap")
+            "matching", "balance", "bootstrap", "expression", "exclusion")
     payload = {k: results[k] for k in keys if k in results}
     path = out_dir / f"{name}_metrics.json"
     path.write_text(json.dumps(payload, indent=2, default=_json_default))
@@ -300,17 +300,14 @@ def generate_word_report(peaks_df: pd.DataFrame, results: Dict[str, Any], cfg: C
     methods = {
         "input": f"eCLIP BED file for {name}; {len(peaks_df):,} peaks with usable sequence on GRCh38."
                  + (f" Peaks resized to {cfg.peaks.window} bp around their midpoints." if cfg.peaks.window else ""),
-        "neg": ("Negative regions generated with bedtools shuffle, matched to each peak's length and chromosome, "
-                f"drawn from {Path(cfg.reference.genes_bed or 'the provided BED').name} and excluding peak coordinates. "
-                f"Seed = {cfg.seed}. "
-                + (f"For each peak, {cfg.negatives.gc_candidates} candidates were drawn and the one with the closest "
-                   "GC content was kept. " if gc_matched else "GC content was not controlled. ")
-                + "A GC-content-only baseline is reported alongside the models."),
+        "neg": _neg_methods(cfg, results, gc_matched),
         "seq": "Sequences extracted in the RNA sense: minus-strand peaks are reverse-complemented. "
                "Sequences with more than 10% ambiguous bases were removed.",
         "split": (f"Chromosome-based split: validation ({' '.join(cfg.split.val_chroms)}), test "
-                  f"({' '.join(cfg.split.test_chroms)}), training on all remaining chromosomes. Positives and "
-                  "negatives balanced by downsampling within each split."),
+                  f"({' '.join(cfg.split.test_chroms)}), training on all remaining chromosomes. "
+                  + ("Each positive kept together with its matched negative; positives without one left out."
+                     if (results.get("balance") or {}).get("mode") == "paired"
+                     else "Positives and negatives balanced by downsampling within each split.")),
         "cnn": ("Conv1D(4->64, k=7) -> BN -> MaxPool(4) -> Conv1D(64->128, k=7) -> BN -> MaxPool(4) -> GlobalMaxPool "
                 f"-> FC(128->64, ReLU, Dropout 0.3) -> FC(64->1). Adam (lr={cfg.model.learning_rate}), "
                 f"BCEWithLogitsLoss, early stopping on validation loss (patience={cfg.model.patience}), max "
@@ -482,3 +479,34 @@ def _boot_unit_text(results: Dict[str, Any]) -> str:
             "gene": "all matched pairs from one gene resampled together",
             "sequence": "test sequences resampled individually"}.get(unit, unit)
     return what + (f"; {n:,} units" if n else "")
+
+
+def _neg_methods(cfg: Config, results: Dict[str, Any], gc_matched: bool) -> str:
+    n = cfg.negatives
+    if results.get("negative_strategy") == "provided":
+        return f"Pre-computed negatives from {Path(n.bed).name}. A GC-content-only baseline is reported alongside the models."
+    if n.source == "gtf":
+        where = f"{', '.join(n.region_classes)} regions built from {Path(cfg.reference.gtf).name}"
+        if n.match_region:
+            where += ", each peak's negatives from its own region class"
+    else:
+        where = Path(cfg.reference.genes_bed or "the region BED").name
+    parts = [f"Negative regions generated with bedtools shuffle, matched to each peak's length and chromosome"
+             + (" and strand" if n.strand_aware else "") + f", lying entirely inside {where}."]
+    e = results.get("expression")
+    if e:
+        crit = f"mean TPM >= {e['min_tpm']:g}" if e.get("kind") == "table" else "a supplied gene list"
+        parts.append(f"Regions restricted to {e.get('n_gtf_genes', 0):,} genes expressed in the cell line ({crit}).")
+    x = results.get("exclusion")
+    if x:
+        extra = f" and {len(n.exclude)} additional BED file(s)" if n.exclude else ""
+        pad = f", widened by {x['padding']} bp" if x.get("padding") else ""
+        parts.append(f"Negatives do not overlap any interval of the input BED{extra}{pad}.")
+    if gc_matched:
+        tol = f" within {n.max_gc_diff:g} GC" if n.max_gc_diff is not None else ""
+        parts.append(f"For each peak, {n.gc_candidates} candidates were drawn and the one with the closest GC "
+                     f"content{tol} was kept.")
+    else:
+        parts.append("GC content was not controlled.")
+    parts.append(f"Seed = {cfg.seed}. A GC-content-only baseline is reported alongside the models.")
+    return " ".join(parts)

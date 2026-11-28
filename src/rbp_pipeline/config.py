@@ -41,6 +41,11 @@ class NegativesConfig:
     qc: bool = True                      # compare region/strand of negatives with positives (needs reference.gtf)
     bed: Optional[str] = None            # pre-computed negatives; skips generation
     max_gc_diff: Optional[float] = None  # gc-matched: max |GC(peak) - GC(negative)| as a fraction (e.g. 0.05)
+    expressed_genes: Any = None          # gene list or expression table(s); negatives only from these genes
+    min_tpm: float = 1.0                 # with expression tables: genes with mean TPM >= this are expressed
+    tpm_column: str = "TPM"              # with expression tables: name of the TPM column
+    exclude: List[str] = field(default_factory=list)   # extra BEDs negatives must not overlap (e.g. all replicate peaks)
+    exclude_padding: int = 0             # bp added on both sides of every excluded interval
 
 
 @dataclass
@@ -144,6 +149,7 @@ ATTRIBUTION_METHODS = ("ism", "saliency")
 BACKGROUNDS = ("sampled", "annotated")
 IUPAC = set("ACGUTRYSWKMBDHVN")
 INPUT_PATH_FIELDS = ("input", "reference.genome", "reference.genes_bed", "reference.gtf", "negatives.bed",
+                     "negatives.expressed_genes", "negatives.exclude",
                      "interpretation.motif_db", "interpretation.background_genes")
 
 
@@ -234,12 +240,16 @@ def load_config(path: Path, overrides: Sequence[str] = ()) -> Config:
         raise ConfigError(f"Could not parse {path}: {e}") from e
     cfg = from_dict(_deep_merge(data, parse_overrides(overrides)))
     base = path.resolve().parent
+    def resolve(value):
+        p = Path(str(value)).expanduser()
+        return str(p if p.is_absolute() else base / p)
+
     for dotted in INPUT_PATH_FIELDS:
         value = _get_dotted(cfg, dotted)
-        if value and not Path(value).expanduser().is_absolute():
-            _set_attr_dotted(cfg, dotted, str(base / value))
+        if isinstance(value, (list, tuple)):
+            _set_attr_dotted(cfg, dotted, [resolve(v) for v in value])
         elif value:
-            _set_attr_dotted(cfg, dotted, str(Path(value).expanduser()))
+            _set_attr_dotted(cfg, dotted, resolve(value))
     return cfg
 
 
@@ -294,6 +304,30 @@ def validate(cfg: Config) -> None:
         problems.append(f"negatives.strategy must be one of {NEGATIVE_STRATEGIES}, got '{cfg.negatives.strategy}'")
     if not isinstance(cfg.negatives.gc_candidates, int) or cfg.negatives.gc_candidates < 1:
         problems.append("negatives.gc_candidates must be a whole number >= 1")
+    eg = n.expressed_genes
+    if eg is not None:
+        if isinstance(eg, str):
+            eg = [eg]
+        if not isinstance(eg, list) or not eg or not all(isinstance(x, str) for x in eg):
+            problems.append("negatives.expressed_genes must be a file path or a list of file paths (or null)")
+        else:
+            for f in eg:
+                need_file("negatives.expressed_genes", f)
+            if not cfg.reference.gtf:
+                problems.append("negatives.expressed_genes needs reference.gtf (to find the genes' coordinates)")
+            if cfg.negatives.bed:
+                problems.append("negatives.expressed_genes has no effect with negatives.bed (pre-computed negatives)")
+    if isinstance(n.min_tpm, bool) or not isinstance(n.min_tpm, (int, float)) or n.min_tpm < 0:
+        problems.append("negatives.min_tpm must be a number >= 0")
+    if not isinstance(n.tpm_column, str) or not n.tpm_column:
+        problems.append("negatives.tpm_column must be a column name")
+    if not isinstance(n.exclude, list) or not all(isinstance(x, str) for x in n.exclude):
+        problems.append("negatives.exclude must be a list of BED file paths")
+    else:
+        for f in n.exclude:
+            need_file("negatives.exclude", f)
+    if isinstance(n.exclude_padding, bool) or not isinstance(n.exclude_padding, int) or n.exclude_padding < 0:
+        problems.append("negatives.exclude_padding must be a whole number >= 0")
     g = cfg.negatives.max_gc_diff
     if g is not None and (isinstance(g, bool) or not isinstance(g, (int, float)) or not 0 < g <= 1):
         problems.append("negatives.max_gc_diff must be a GC fraction between 0 and 1 (e.g. 0.05), or null")
@@ -411,6 +445,14 @@ negatives:
   qc: true                       # warn if negatives differ from positives in region class or strand (needs gtf)
   bed: null                      # pre-computed negatives BED (skips generation)
   max_gc_diff: null              # gc-matched: drop candidates more than this GC fraction from their peak (e.g. 0.05)
+  expressed_genes: null          # genes expressed in the cell line: a gene list (symbols or Ensembl IDs, one per line)
+                                 # or expression table(s) with a TPM column, e.g. ENCODE gene quantifications
+                                 # (several files are averaged); negatives come only from these genes (needs gtf)
+  min_tpm: 1.0                   # with tables: mean TPM needed to count as expressed
+  tpm_column: TPM                # with tables: name of the TPM column
+  exclude: []                    # extra BEDs negatives must not overlap, e.g. each replicate's full peak set
+                                 # (the input BED, all of it, is always excluded)
+  exclude_padding: 0             # bp added on both sides of every excluded interval
 
 split:
   test_chroms: [chr21, chr22, chrX]

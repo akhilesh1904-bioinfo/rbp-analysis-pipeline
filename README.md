@@ -74,6 +74,7 @@ Results go to `<output_dir>/<name>/`:
 | `<name>_metrics.json` / `.csv` | all test metrics with 95% CIs, paired model comparisons, seed mean ± SD, leakage summary |
 | `leakage_flags.csv` | val/test sequences resembling training sequences, with the reason |
 | `negatives_qc.csv` | region-class and antisense fractions of positives vs negatives |
+| `negatives_exclude.bed` | merged intervals negatives were not allowed to overlap |
 | `unmatched_peaks.csv` | peaks that got no matched negative (and so are left out of the paired splits), with their GC |
 | `figures/` | ROC and precision-recall curves (with GC baseline), calibration, confusion matrices, score distributions, CNN training curve |
 | `interpretation/` | CNN position and k-mer importance, filter motifs (`.meme`), LR k-mer coefficients, known-motif enrichment, STREME motifs, Tomtom matches, g:Profiler results, `interpretation_summary.json` |
@@ -113,6 +114,31 @@ negatives:
   region_classes: [UTR, exonic]     # mRNA-binding protein; add intronic for intron binders
   match_region: true
 ```
+
+## Expression matching and exclusions
+
+- **Expressed genes.** A region in a gene the cell line does not express cannot be bound, so a negative drawn there is easy to tell apart from a peak for reasons unrelated to binding. `negatives.expressed_genes` restricts negatives to genes expressed in the cell line the eCLIP was done in. It takes either a gene list (symbols or Ensembl IDs, one per line) or one or more expression tables with a TPM column, such as ENCODE RSEM gene quantifications for that cell line; several tables (e.g. replicates) are averaged and genes with mean TPM of at least `negatives.min_tpm` count as expressed. Regions are clipped to those genes' bodies on the same strand, so this combines with region and strand matching. Needs `reference.gtf`. The run reports how much of each region set is kept and the share of genic peaks that fall in expressed genes; a low share suggests expression data from another cell line or a threshold that is too strict.
+- **What negatives avoid.** Negatives never overlap, on either strand, the peaks used, every line of the input BED at its original coordinates (including peaks removed by the significance filters or narrowed by `peaks.window`), or any BED listed in `negatives.exclude`. IDR peaks are a conservative subset, so a site that is bound but just missed the threshold would otherwise make a "negative" that is really a positive. Adding each replicate's full peak set to `negatives.exclude`, optionally with `negatives.exclude_padding`, guards against that. The merged exclusion set is written to `negatives_exclude.bed`.
+
+```yaml
+negatives:
+  expressed_genes: [K562_rep1_gene_quantifications.tsv, K562_rep2_gene_quantifications.tsv]
+  min_tpm: 1
+  exclude: [rep1_all_peaks.bed, rep2_all_peaks.bed]
+  exclude_padding: 50
+```
+
+## Limitations of the negatives
+
+Matched negatives remove the most obvious shortcuts, not all of them. Keep these in mind when reading a result:
+
+- **GC matching does not match dinucleotide composition.** Two sequences with the same GC can differ in CpG, UpA or other dinucleotides, which differ between UTRs, coding sequence and introns and which a CNN can learn.
+- **Region matching is not transcript matching.** A negative in the same region class and strand may sit in a different isoform, a retained intron or an unspliced transcript, and its local structure, conservation and position along the transcript are not matched.
+- **Expression matching is coarse.** It works at the gene level with one threshold; it does not match expression level, isoform usage or the subcellular location of the RNA.
+- **Negatives can still contain real binding sites.** eCLIP misses weak, transient and low-coverage sites, so some negatives are unlabelled positives. This lowers measured performance and blurs motifs rather than inflating them.
+- **Held-out chromosomes are not independent biology.** Paralogous genes, repeat families and shared regulatory programmes span chromosomes, and the leakage check finds only near-identical sequence. Performance on held-out chromosomes can still be optimistic for genuinely new transcripts.
+- **One experiment, one cell line.** A model trained on one eCLIP experiment learns that experiment's binding together with its cell line's transcriptome and the assay's biases (crosslinking preferences, mappability). How well it transfers to another cell line or replicate is a separate question that held-out chromosomes do not answer.
+- **Uncertainty covers one test split.** Bootstrap intervals resample the test set; they do not include variation from choosing other test chromosomes or from the negative sampling itself (rerunning with a different `seed` shows the latter).
 
 ## Recommended settings for reporting results
 
@@ -169,7 +195,8 @@ src/rbp_pipeline/
   config.py              YAML config, overrides, validation
   genome.py              chromosome naming, FASTA access, strand-aware fetching
   preprocessing.py       BED parsing, filters, windowing
-  negative_sampling.py   length/chromosome/strand(/region)-matched candidates, GC matching, region QC
+  negative_sampling.py   length/chromosome/strand(/region)-matched candidates, exclusions, GC matching, region QC
+  expression.py          expressed-gene lists / TPM tables, clipping negative regions to expressed genes
   sequence_extraction.py RNA-sense sequences, FASTA output
   dataset.py             chromosome splits, one-hot and k-mer encodings
   models.py              CNN and logistic regression

@@ -275,3 +275,32 @@ def test_gene_bootstrap_unit_and_gc_tolerance(synthetic_config):
     assert res["bootstrap"]["unit"] == "gene"
     assert res["bootstrap"]["n_units"] < res["n_test"] // 2           # several pairs share a gene
     assert res["matching"]["pair_gc_diff_max"] <= 0.02 + 1e-9
+
+
+@needs_tools
+def test_expression_matched_negatives_and_extra_exclusions(synthetic_config):
+    cfg_path, d = synthetic_config
+    tmp = d["tmp"]
+    chroms = ["chr1", "chr2", "chr3", "chr4", "chr19", "chr20", "chr21", "chr22", "chrX"]
+    genes = [f"GENE_{c}_M" for c in chroms] + [f"GENE_{c}_P" for c in chroms if c != "chr21"] + ["GENEA"]
+    (tmp / "expressed.txt").write_text("\n".join(genes) + "\n")
+    # an extra exclusion window on every chromosome, in the expressed half
+    (tmp / "extra.bed").write_text("".join(f"{c}\t15000\t16000\n" for c in chroms))
+    res = run(load_config(cfg_path, ["negatives.expressed_genes=expressed.txt", "negatives.exclude=[extra.bed]",
+                                     "negatives.exclude_padding=5", "steps.interpretation=false",
+                                     "model.epochs=2"]))
+    out = tmp / "results" / "SYN"
+    neg = pd.read_csv(out / "SYN_negatives.bed", sep="\t", header=None)
+    assert (neg[2] <= 20_000).all()                      # the mini-GTF genes span 1-20,000 only
+    assert not ((neg[1] < 16_005) & (neg[2] > 14_995)).any()
+    peaks = pd.read_csv(d["peaks_bed"], sep="\t", header=None)
+    for r in neg.itertuples():                           # no overlap with any input peak, either strand
+        same = peaks[peaks[0] == r[1]]
+        assert not ((same[1] < r[3]) & (same[2] > r[2])).any()
+    e = res["expression"]
+    assert e["kind"] == "list" and e["n_found_in_gtf"] == len(genes)
+    assert e["region_bp"]["all"]["after"] < e["region_bp"]["all"]["before"]
+    assert e["positives_in_expressed_genes"] == pytest.approx(1.0)
+    assert res["exclusion"]["padding"] == 5 and (out / "negatives_exclude.bed").exists()
+    metrics = json.loads((out / "SYN_metrics.json").read_text())
+    assert "expression" in metrics and "exclusion" in metrics
