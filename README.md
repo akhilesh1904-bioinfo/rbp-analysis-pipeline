@@ -29,6 +29,18 @@ rbp-pipeline --version
 
 Without conda: install `bedtools` and `samtools` with your package manager, then `pip install -e ".[dev]"`. MEME Suite (for STREME/Tomtom) is optional; without it those two steps are skipped with a note.
 
+**Docker** (everything included: bedtools, samtools, MEME Suite, the Word-report tooling; CPU PyTorch):
+
+```bash
+docker pull ghcr.io/akhilesh1904-bioinfo/rbp-analysis-pipeline:latest
+docker run --rm -v "$PWD":/data -v ~/ref:$HOME/ref ghcr.io/akhilesh1904-bioinfo/rbp-analysis-pipeline:latest \
+    rbp-pipeline run my_protein.yaml
+```
+
+(or build it yourself: `docker build -t rbp-pipeline .`). Mount every folder your config points to at the same path inside the container.
+
+**Try it without downloading anything:** `rbp-pipeline demo --out demo` writes a small synthetic genome, annotation, peak files for two made-up proteins (one in two "cell lines") and ready-made configs; a run takes under a minute.
+
 ## Quick start
 
 ```bash
@@ -55,6 +67,8 @@ See [`example/config.yaml`](example/config.yaml) for a real configuration and [`
 | `rbp-pipeline make-regions --gtf GTF --out-dir DIR` | stranded UTR / exonic / intronic region BEDs for negatives |
 | `rbp-pipeline predict --model RUN_DIR --input BED --out DIR` | score any BED with a run's saved models |
 | `rbp-pipeline evaluate CONFIG --model RUN_DIR` | test a run's models on another dataset (e.g. another cell line) without retraining |
+| `rbp-pipeline compare RUN_DIR... --out DIR` | side-by-side report of several runs and evaluations |
+| `rbp-pipeline demo --out DIR` | small synthetic dataset with configs, for trying everything out |
 
 Start with **`<name>_report.html`** in the results folder: one file with the headline numbers, a warnings box, negatives QC, all metrics and figures, what the models learned, the top held-out peaks, methods and the exact configuration.
 
@@ -173,6 +187,25 @@ rbp-pipeline evaluate other_cell_line.yaml --model results/MY_PROTEIN
 
 `evaluate` takes a normal config for the new dataset (its own `name`, `input`, references and negative settings, e.g. that cell line's `expressed_genes`). Peaks, negatives, pairing and QC are built exactly as in `run`, but the split chromosomes are taken from the models and only the new dataset's test chromosomes are scored, so no locus the models were trained on is evaluated; the same site bound in both cell lines would otherwise count as transfer. It reports all test metrics with grouped bootstrap CIs, the GC and dinucleotide baselines (the latter refit on the new dataset's training chromosomes), and the models' AUC on their own test set next to the new one. A drop between the two measures how much of what the models learned was specific to the training experiment, though differences in the transcriptome between cell lines contribute to it too.
 
+## Many datasets: Nextflow
+
+`main.nf` runs one `rbp-pipeline run` per dataset in parallel, tests trained models on other datasets, and compares everything at the end. Each dataset is an ordinary config, so anything that works with `rbp-pipeline run` works here.
+
+```bash
+# runs.csv:      config                       evaluate.csv:   config,model
+#                configs/PROTEIN_A_K562.yaml                  configs/PROTEIN_A_HepG2.yaml,PROTEIN_A_K562
+#                configs/PROTEIN_B_K562.yaml
+nextflow run akhilesh1904-bioinfo/rbp-analysis-pipeline --runs runs.csv --evaluate evaluate.csv
+
+nextflow run akhilesh1904-bioinfo/rbp-analysis-pipeline -profile test   # the synthetic demo, end to end
+```
+
+- Config paths in the sheets are relative to the sheet. `model` in `evaluate.csv` is the `name` of a run in `runs.csv`; evaluation configs need names of their own. Names are checked before anything starts.
+- Results go to `--outdir` (default `results/`): one folder per dataset with its HTML report, plus `compare/compare_report.html`.
+- `-resume` reruns only what changed. GTF indexes and region sets are built once and shared (`--cache_dir`, default `.rbp_cache/` in the launch folder; the same cache is used by single runs when `RBP_PIPELINE_CACHE` is set).
+- `--set 'model.epochs=20,evaluation.n_seeds=5'` overrides settings for every dataset; `--cpus` sets threads per dataset (capped at the machine's cores).
+- `-profile docker` runs every step in the container. Give the folders your configs refer to with `--data_dirs ~/ref` so they are visible inside it (the launch folder always is).
+
 ## Recommended settings for reporting results
 
 ```yaml
@@ -246,6 +279,10 @@ src/rbp_pipeline/
   interpretation.py      runs the interpretation step and writes its tables and figures
   reporting.py           figures, tables, Word report, methods text, run metadata
   html_report.py         self-contained HTML report, warnings, composition figure
+  compare.py             cross-dataset comparison (table, curves, regions, learned features)
+  demo.py                synthetic demo dataset
+main.nf, nextflow.config Nextflow workflow (many datasets, evaluations, comparison)
+Dockerfile, docker/      container with every external tool
   pipeline.py            runs the steps in order
   cli.py                 `rbp-pipeline` command
 tests/                   pytest suite, including end-to-end runs on synthetic genomes
@@ -257,7 +294,7 @@ tests/                   pytest suite, including end-to-end runs on synthetic ge
 pytest
 ```
 
-Tests run automatically on every push via GitHub Actions. End-to-end tests build small synthetic genomes with planted motifs and need `bedtools` and `samtools`; they check that the CNN's top k-mers and filters recover the planted motif. STREME, Tomtom and g:Profiler are tested with recorded outputs, so the suite needs neither MEME Suite nor internet access.
+Tests run automatically on every push via GitHub Actions. End-to-end tests build small synthetic genomes with planted motifs and need `bedtools` and `samtools`; they check that the CNN's top k-mers and filters recover the planted motif. STREME, Tomtom and g:Profiler are tested with recorded outputs, so the suite needs neither MEME Suite nor internet access. A second job runs the Nextflow workflow on the demo dataset, and the Docker workflow builds the image, runs the same demo inside it, and publishes it from `main`.
 
 ## Original command-line interface
 

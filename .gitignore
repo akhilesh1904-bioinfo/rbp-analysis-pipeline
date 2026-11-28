@@ -21,3 +21,8 @@ _cache/
 .pytest_cache/
 *.log
 .ipynb_checkpoints/
+work/
+.nextflow*
+.rbp_cache/
+results_demo/
+demo/

@@ -17,6 +17,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Un
 import pandas as pd
 
 from . import PipelineError
+from .annotation import atomic_write_text
 from .genome import VALID_CHROMS
 
 log = logging.getLogger("rbp_pipeline")
@@ -106,7 +107,7 @@ def gene_index(gtf: Path, cache_dir: Path) -> Path:
             gname = _GENE_NAME.search(c[8])
             rows.append(f"{c[0]}\t{int(c[3]) - 1}\t{c[4]}\t{c[6]}\t{gene_key(gid.group(1)) if gid else '.'}\t"
                         f"{gname.group(1) if gname else '.'}\n")
-    cached.write_text("".join(rows))
+    atomic_write_text(cached, "".join(rows))
     return cached
 
 

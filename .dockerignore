@@ -1,0 +1,11 @@
+.git
+.github
+results*
+work
+.nextflow*
+.rbp_cache
+demo
+tests
+**/__pycache__
+*.egg-info
+*.log
