@@ -8,7 +8,7 @@ import platform
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 import matplotlib
 matplotlib.use("Agg")
@@ -265,7 +265,7 @@ def _metric_rows(results: Dict[str, Any], row) -> list:
 
 
 def generate_word_report(peaks_df: pd.DataFrame, results: Dict[str, Any], cfg: Config, out_dir: Path) -> None:
-    log.info("\n[9/9] Generating Word report...")
+    log.info("  Generating Word report...")
     js_str = json.dumps   # safely quote any text injected into the JavaScript
     name = cfg.name
     test_df = peaks_df[peaks_df["split"] == "test"]
@@ -305,34 +305,7 @@ def generate_word_report(peaks_df: pd.DataFrame, results: Dict[str, Any], cfg: C
         row("Mean GC (pos / neg)", f"{results.get('gc_positive', 0):.1f}% / {results.get('gc_negative', 0):.1f}%"),
     ])
 
-    gc_matched = results.get("negative_strategy") == "gc-matched"
-    methods = {
-        "input": f"eCLIP BED file for {name}; {len(peaks_df):,} peaks with usable sequence on GRCh38."
-                 + (f" Peaks resized to {cfg.peaks.window} bp around their midpoints." if cfg.peaks.window else ""),
-        "neg": _neg_methods(cfg, results, gc_matched),
-        "seq": "Sequences extracted in the RNA sense: minus-strand peaks are reverse-complemented. "
-               "Sequences with more than 10% ambiguous bases were removed.",
-        "split": (f"Chromosome-based split: validation ({' '.join(cfg.split.val_chroms)}), test "
-                  f"({' '.join(cfg.split.test_chroms)}), training on all remaining chromosomes. "
-                  + ("Each positive kept together with its matched negative; positives without one left out."
-                     if (results.get("balance") or {}).get("mode") == "paired"
-                     else "Positives and negatives balanced by downsampling within each split.")),
-        "cnn": ("Conv1D(4->64, k=7) -> BN -> MaxPool(4) -> Conv1D(64->128, k=7) -> BN -> MaxPool(4) -> GlobalMaxPool "
-                f"-> FC(128->64, ReLU, Dropout 0.3) -> FC(64->1). Adam (lr={cfg.model.learning_rate}), "
-                f"BCEWithLogitsLoss, early stopping on validation loss (patience={cfg.model.patience}), max "
-                f"{cfg.model.epochs} epochs. One-hot input of {cfg.model.max_len} bp (longer sequences centre-cropped)."),
-        "lr": (f"k-mer logistic regression on {'/'.join(map(str, cfg.model.lr_kmers))}-mer counts "
-               "(CountVectorizer fit on training data only)."),
-        "interp": _interp_methods(cfg) if results.get("interpretation") else "Interpretation step not run.",
-        "eval": ("Metrics computed on held-out test chromosomes only: ROC-AUC, PR-AUC (average precision), and "
-                 f"precision, recall, F1, MCC and Brier score at threshold {cfg.evaluation.threshold}, with "
-                 f"{cfg.evaluation.bootstrap} bootstrap resamples for 95% CIs ({_boot_unit_text(results)})"
-                 + (f" and {cfg.evaluation.n_seeds} training seeds" if cfg.evaluation.n_seeds > 1 else "")
-                 + f". Validation/test sequences resembling training sequences (identical, reverse complement or a "
-                 f"shared {cfg.split.leakage_kmer}-mer) were {'removed' if cfg.split.leakage == 'remove' else 'counted'}. "
-                 "AUC computed on held-out test chromosomes only. Peak tables in this report show test-chromosome "
-                 "peaks only, because scores for training peaks are optimistic."),
-    }
+    methods = methods_text(cfg, results, len(peaks_df))
 
     docx_module = NODE_DIR / "node_modules" / "docx"
     report_path = out_dir / f"{name}_report.docx"
@@ -362,11 +335,50 @@ def generate_word_report(peaks_df: pd.DataFrame, results: Dict[str, Any], cfg: C
         log.warning(f"  Warning: Word report failed: {result.stderr[:300]}")
 
 
+def methods_text(cfg: Config, results: Dict[str, Any], n_peaks: int) -> Dict[str, str]:
+    """Methods paragraphs (input, negatives, sequences, split, models, interpretation, evaluation)."""
+    gc_matched = results.get("negative_strategy") == "gc-matched"
+    name = cfg.name
+    return {
+        "input": f"eCLIP BED file for {name}; {n_peaks:,} peaks with usable sequence ({cfg.reference.assembly})."
+                 + (f" Peaks resized to {cfg.peaks.window} bp around their midpoints." if cfg.peaks.window else ""),
+        "neg": _neg_methods(cfg, results, gc_matched),
+        "seq": "Sequences extracted in the RNA sense: minus-strand peaks are reverse-complemented. "
+               "Sequences with more than 10% ambiguous bases were removed.",
+        "split": (f"Chromosome-based split: validation ({' '.join(cfg.split.val_chroms)}), test "
+                  f"({' '.join(cfg.split.test_chroms)}), training on all remaining chromosomes. "
+                  + ("Each positive kept together with its matched negative; positives without one left out."
+                     if (results.get("balance") or {}).get("mode") == "paired"
+                     else "Positives and negatives balanced by downsampling within each split.")),
+        "cnn": ("Conv1D(4->64, k=7) -> BN -> MaxPool(4) -> Conv1D(64->128, k=7) -> BN -> MaxPool(4) -> GlobalMaxPool "
+                f"-> FC(128->64, ReLU, Dropout {cfg.model.dropout}) -> FC(64->1). Adam (lr={cfg.model.learning_rate}), "
+                f"BCEWithLogitsLoss, early stopping on validation loss (patience={cfg.model.patience}), max "
+                f"{cfg.model.epochs} epochs. One-hot input of {cfg.model.max_len} bp (longer sequences centre-cropped)."),
+        "lr": (f"k-mer logistic regression on {'/'.join(map(str, cfg.model.lr_kmers))}-mer counts "
+               "(CountVectorizer fit on training data only)."),
+        "interp": _interp_methods(cfg) if results.get("interpretation") else "Interpretation step not run.",
+        "eval": ("Metrics computed on held-out test chromosomes only: ROC-AUC, PR-AUC (average precision), and "
+                 f"precision, recall, F1, MCC and Brier score at threshold {cfg.evaluation.threshold}, with "
+                 f"{cfg.evaluation.bootstrap} bootstrap resamples for 95% CIs ({_boot_unit_text(results)})"
+                 + (f" and {cfg.evaluation.n_seeds} training seeds" if cfg.evaluation.n_seeds > 1 else "")
+                 + f". Validation/test sequences resembling training sequences (identical, reverse complement or a "
+                 f"shared {cfg.split.leakage_kmer}-mer) were {'removed' if cfg.split.leakage == 'remove' else 'counted'}. "
+                 "Baselines: GC fraction alone, and logistic regression on dinucleotide frequencies fit on the training "
+                 "chromosomes. Peak tables in this report show test-chromosome "
+                 "peaks only, because scores for training peaks are optimistic."),
+    }
+
+
 def _interp_paras(summary, js_str) -> str:
     """JavaScript para(...) calls summarising the interpretation step for the Word report."""
     if not summary:
         return 'para("Interpretation step not run (steps.interpretation is false)."),'
-    lines = []
+    return "".join(f"para({js_str(l)}), spacer()," for l in interpretation_lines(summary))
+
+
+def interpretation_lines(summary: Dict[str, Any]) -> List[str]:
+    """Plain-text sentences summarising the interpretation step (Word and HTML reports)."""
+    lines: List[str] = []
     cnn = summary.get("cnn", {})
     if cnn.get("status") == "ok":
         lines.append(f"CNN ({summary['method'].upper()}, {cnn['n_sequences']} top held-out test peaks): most important "
@@ -398,8 +410,12 @@ def _interp_paras(summary, js_str) -> str:
         lines.append(f"g:Profiler ({en['n_query']} bound genes vs {en['background']}): " + (", ".join(
             f"{t['name']} ({t['source']}, p = {t['p_value']:.1e})" for t in en["top_terms"][:5])
             or "no significant terms") + ".")
+    lm = summary.get("learned_motifs")
+    if lm:
+        lines.append(f"{lm['n']} learned motifs (CNN filters, plus STREME motifs when run) exported as PWMs: "
+                     "interpretation/learned_motifs.meme and .jaspar.")
     lines.append("Figures: interp_*.png. Tables: interpretation/ folder.")
-    return "".join(f"para({js_str(l)}), spacer()," for l in lines)
+    return lines
 
 
 def _interp_methods(cfg: Config) -> str:

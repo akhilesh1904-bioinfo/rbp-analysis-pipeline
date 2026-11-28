@@ -16,7 +16,8 @@ from .models import DEVICE, set_seed
 from .negative_sampling import (build_exclusion_bed, gc_summary, generate_candidates, log_matching, matching_report, region_qc,
                                 select_gc_matched)
 from .preprocessing import read_bed, validate_bed, write_cleaned_bed
-from .reporting import (generate_word_report, make_plots, save_metrics, save_predictions,
+from .html_report import plot_composition, write_html_report
+from .reporting import (generate_word_report, make_plots, methods_text, save_metrics, save_predictions,
                         save_run_info)
 from .sequence_extraction import extract_sequences, write_fasta
 from .inference import save_models
@@ -161,6 +162,7 @@ def run(cfg: Config) -> Dict[str, Any]:
     results = train_and_score(data, cfg, out_dir, prep["test_groups"])
     results.update(prep["summary"])
     save_models(results, cfg, prep["chroms_by_split"], out_dir)
+    plot_composition(pos_df, neg_df, out_dir / "figures", cfg.name)
 
     # 5-8. Outputs
     make_plots(results, out_dir, cfg.name)
@@ -180,10 +182,14 @@ def run(cfg: Config) -> Dict[str, Any]:
         log.info("\n[8/9] Interpretation skipped (steps.interpretation is false)")
     save_metrics(results, out_dir, cfg.name)
 
+    log.info("\n[9/9] Reports...")
+    if cfg.steps.html_report:
+        results["html_report"] = str(write_html_report(results, cfg, out_dir, methods_text(cfg, results, len(pos_df)),
+                                                       pos_df, kind="run"))
     if cfg.steps.report:
         generate_word_report(pos_df, results, cfg, out_dir)
     else:
-        log.info("\n[9/9] Word report skipped (steps.report is false)")
+        log.info("  Word report skipped (steps.report is false)")
 
     log.info("\n" + "=" * 65)
     log.info("  DONE")
@@ -245,8 +251,17 @@ def evaluate(cfg: Config, model_dir: Path) -> Dict[str, Any]:
                 log.info(f"    {k:<10}: {orig[k]:.3f} -> {results['metrics'][k]['roc_auc']:.3f}")
 
     make_plots(results, out_dir, cfg.name)
+    plot_composition(prep["pos_df"], prep["neg_df"], out_dir / "figures", cfg.name)
     _save_test_pairs(prep, scores, out_dir / f"{cfg.name}_test_predictions.csv")
     save_metrics(results, out_dir, cfg.name)
+    if cfg.steps.html_report:
+        methods = methods_text(cfg, results, len(prep["pos_df"]))
+        methods["cnn"] = methods["lr"] = methods["interp"] = ""
+        methods["models"] = ""
+        methods["eval"] = (f"Saved models from {models['dir']} ({card['name']}, trained on {card.get('input')}) "
+                           "scored without retraining. " + methods["eval"]
+                           + " The dinucleotide baseline was refit on this dataset's training chromosomes.")
+        results["html_report"] = str(write_html_report(results, cfg, out_dir, methods, None, kind="evaluate"))
     log.info(f"\n  Results  : {out_dir}")
     return results
 

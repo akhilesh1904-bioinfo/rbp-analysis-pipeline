@@ -27,7 +27,7 @@ from .config import Config
 from .enrichment import read_gene_file, run_enrichment
 from .logos import draw_logo, pwm_heights
 from .motifs import (iupac_matches, known_motif_enrichment, meme_tool, run_streme, run_tomtom,
-                     write_meme)
+                     write_jaspar, write_meme)
 
 log = logging.getLogger("rbp_pipeline")
 
@@ -48,6 +48,13 @@ def run_interpretation(pos_df: pd.DataFrame, neg_df: pd.DataFrame, data, results
         motifs_for_tomtom += _streme_section(pos_df, neg_df, it, idir, fig_dir, cfg.name, summary)
     else:
         summary["streme"] = {"status": "skipped: interpretation.motifs is false"}
+    if motifs_for_tomtom:
+        write_meme(motifs_for_tomtom, idir / "learned_motifs.meme")
+        write_jaspar(motifs_for_tomtom, idir / "learned_motifs.jaspar")
+        summary["learned_motifs"] = {"n": len(motifs_for_tomtom), "files": ["learned_motifs.meme",
+                                                                           "learned_motifs.jaspar"]}
+        log.info(f"  Learned motifs (PWMs): {len(motifs_for_tomtom)} in learned_motifs.meme / .jaspar "
+                 "(CNN filters and STREME motifs)")
     _tomtom_section(motifs_for_tomtom, it.motif_db, idir, summary)
     if it.enrichment:
         _enrichment_section(pos_df, neg_df, cfg, out_dir, idir, summary)

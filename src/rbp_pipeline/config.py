@@ -113,7 +113,8 @@ class InterpretationConfig:
 class StepsConfig:
     annotation: bool = True
     interpretation: bool = True
-    report: bool = True
+    report: bool = True               # Word report (needs Node.js)
+    html_report: bool = True          # self-contained HTML report
 
 
 @dataclass
@@ -509,4 +510,5 @@ steps:
   annotation: true               # needs reference.gtf
   interpretation: true
   report: true                   # Word report (needs Node.js)
+  html_report: true              # self-contained HTML report (all figures embedded)
 """
