@@ -151,3 +151,16 @@ def test_exclusion_bed_merges_pads_and_normalises(tmp_path):
     info = build_exclusion_bed(out, used, raw, [str(extra)], padding=10, chrom_sizes={"chr1": 590})
     assert out.read_text().splitlines() == ["chr1\t70\t210", "chr1\t490\t590"]
     assert info["sources"] == {"peaks used": 1, "input BED": 2, "exclude[0]": 1}
+
+
+def test_dinucleotide_matching_prefers_same_dinucleotides_at_equal_gc():
+    from rbp_pipeline.genome import dinuc_freqs
+    assert dinuc_freqs("ACGTN").sum() == pytest.approx(1.0) and dinuc_freqs("NN").sum() == 0
+    pos = pd.DataFrame({"peak_id": ["p1"], "sequence": ["GCGCGCGC"]})
+    cand = pd.DataFrame({
+        "chrom": ["chr1"] * 2, "start": [0, 100], "end": [8, 108], "strand": ["+"] * 2,
+        "source_peak": ["p1", "p1"], "neg_id": ["n0", "n1"],
+        "sequence": ["GGGGCCCC", "CGCGCGCG"],          # same GC; only n1 shares the GC/CG dinucleotides
+    })
+    assert select_gc_matched(pos, cand)["neg_id"].tolist() == ["n0"]          # GC tie -> first id
+    assert select_gc_matched(pos, cand, match="dinucleotide")["neg_id"].tolist() == ["n1"]

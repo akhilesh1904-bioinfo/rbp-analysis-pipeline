@@ -44,6 +44,10 @@ def make_plots(results: Dict[str, Any], out_dir: Path, name: str) -> None:
         ax.plot(fpr, tpr, color=color, lw=2, label=f"{label} (AUC = {results[f'{key}_auc']:.3f})")
     fpr, tpr, _ = roc_curve(y, results["gc_scores"])
     ax.plot(fpr, tpr, color="#777777", lw=1.5, ls=":", label=f"GC content only (AUC = {results['gc_auc']:.3f})")
+    if results.get("dinuc_scores") is not None:
+        fpr, tpr, _ = roc_curve(y, results["dinuc_scores"])
+        ax.plot(fpr, tpr, color="#9E9E9E", lw=1.5, ls="-.",
+                label=f"Dinucleotide composition (AUC = {results['dinuc_auc']:.3f})")
     ax.plot([0, 1], [0, 1], "k--", lw=1, alpha=0.5)
     ax.set_xlabel("False Positive Rate", fontsize=12)
     ax.set_ylabel("True Positive Rate", fontsize=12)
@@ -101,6 +105,10 @@ def _extra_plots(results: Dict[str, Any], fig_dir: Path, name: str) -> None:
     prec, rec, _ = precision_recall_curve(y, results["gc_scores"])
     ax.plot(rec, prec, color="#777777", lw=1.5, ls=":",
             label=f"GC content only (AP = {metrics.get('gc_baseline', {}).get('pr_auc', float('nan')):.3f})")
+    if results.get("dinuc_scores") is not None:
+        prec, rec, _ = precision_recall_curve(y, results["dinuc_scores"])
+        ax.plot(rec, prec, color="#9E9E9E", lw=1.5, ls="-.",
+                label=f"Dinucleotide composition (AP = {metrics['dinuc_baseline']['pr_auc']:.3f})")
     ax.axhline(y.mean(), color="k", ls="--", lw=1, alpha=0.5, label=f"Chance ({y.mean():.2f})")
     ax.set_xlabel("Recall", fontsize=12); ax.set_ylabel("Precision", fontsize=12)
     ax.set_title(f"Precision-recall (held-out test) — {name}", fontsize=12)
@@ -172,9 +180,9 @@ def save_predictions(pos_df: pd.DataFrame, results: Dict[str, Any], cfg: Config,
 
 def save_metrics(results: Dict[str, Any], out_dir: Path, name: str) -> Path:
     """<name>_metrics.json (everything) and <name>_metrics.csv (one row per model x metric)."""
-    keys = ("cnn_auc", "lr_auc", "mean_auc", "gc_auc", "negative_strategy", "gc_positive", "gc_negative",
+    keys = ("cnn_auc", "lr_auc", "mean_auc", "gc_auc", "dinuc_auc", "negative_strategy", "gc_positive", "gc_negative",
             "n_test", "seeds", "metrics", "comparisons", "seed_summary", "leakage", "interpretation", "negatives_qc",
-            "matching", "balance", "bootstrap", "expression", "exclusion")
+            "matching", "balance", "bootstrap", "expression", "exclusion", "models")
     payload = {k: results[k] for k in keys if k in results}
     path = out_dir / f"{name}_metrics.json"
     path.write_text(json.dumps(payload, indent=2, default=_json_default))
@@ -291,6 +299,7 @@ def generate_word_report(peaks_df: pd.DataFrame, results: Dict[str, Any], cfg: C
         row("Val chromosomes", " ".join(cfg.split.val_chroms)),
         row("Ensemble AUC", f"{results['mean_auc']:.4f}"),
         row("GC-only baseline AUC", f"{results['gc_auc']:.4f}"),
+        *([row("Dinucleotide baseline AUC", f"{results['dinuc_auc']:.4f}")] if results.get("dinuc_auc") is not None else []),
         *_metric_rows(results, row),
         row("Negative strategy", results.get("negative_strategy", "")),
         row("Mean GC (pos / neg)", f"{results.get('gc_positive', 0):.1f}% / {results.get('gc_negative', 0):.1f}%"),

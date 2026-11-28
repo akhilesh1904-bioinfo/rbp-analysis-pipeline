@@ -34,6 +34,7 @@ class PeaksConfig:
 class NegativesConfig:
     strategy: str = "gc-matched"         # gc-matched | shuffle
     gc_candidates: int = 10
+    match: str = "gc"                    # gc-matched: closest in GC | dinucleotide (16 dinucleotide frequencies)
     source: str = "genes_bed"            # genes_bed (reference.genes_bed) | gtf (UTR/exonic/intronic sets from reference.gtf)
     region_classes: List[str] = field(default_factory=lambda: ["UTR", "exonic", "intronic"])  # with source: gtf
     match_region: bool = False           # with source: gtf, draw each peak's negatives from its own region class
@@ -140,6 +141,7 @@ class Config:
 
 NEGATIVE_STRATEGIES = ("gc-matched", "shuffle")
 NEGATIVE_SOURCES = ("genes_bed", "gtf")
+MATCH_MODES = ("gc", "dinucleotide")
 REGION_CLASS_NAMES = ("UTR", "exonic", "intronic")
 LEAKAGE_MODES = ("report", "remove")
 BALANCE_MODES = ("paired", "random")
@@ -328,6 +330,8 @@ def validate(cfg: Config) -> None:
             need_file("negatives.exclude", f)
     if isinstance(n.exclude_padding, bool) or not isinstance(n.exclude_padding, int) or n.exclude_padding < 0:
         problems.append("negatives.exclude_padding must be a whole number >= 0")
+    if n.match not in MATCH_MODES:
+        problems.append(f"negatives.match must be one of {MATCH_MODES}, got '{n.match}'")
     g = cfg.negatives.max_gc_diff
     if g is not None and (isinstance(g, bool) or not isinstance(g, (int, float)) or not 0 < g <= 1):
         problems.append("negatives.max_gc_diff must be a GC fraction between 0 and 1 (e.g. 0.05), or null")
@@ -438,6 +442,8 @@ peaks:
 negatives:
   strategy: gc-matched           # gc-matched | shuffle
   gc_candidates: 10              # candidate regions per peak for gc-matched
+  match: gc                      # gc-matched picks the candidate closest in: gc | dinucleotide (all 16
+                                 # dinucleotide frequencies; experimental, use more candidates, e.g. 50)
   source: genes_bed              # genes_bed (reference.genes_bed) | gtf (stranded UTR/exonic/intronic from reference.gtf)
   region_classes: [UTR, exonic, intronic]   # with source: gtf, which classes negatives may come from
   match_region: false            # with source: gtf, each peak's negatives come from its own region class

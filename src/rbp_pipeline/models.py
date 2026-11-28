@@ -140,3 +140,22 @@ def lr_predict(clf, vectorizer, seqs: Sequence[str]) -> List[float]:
     ks = getattr(vectorizer, "rbp_ks", (2, 3))
     X = vectorizer.transform([seq_to_kmers(s, ks) for s in seqs])
     return clf.predict_proba(X)[:, 1].tolist()
+
+
+def train_composition_baseline(seqs: Sequence[str], labels: Sequence[int], seed: int = 0):
+    """
+    Logistic regression on the 16 dinucleotide frequencies only (which also carry GC content):
+    how far composition alone separates positives from negatives. Trained on training data only.
+    """
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+    from .genome import dinuc_freqs
+    X = np.array([dinuc_freqs(s) for s in seqs])
+    model = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, random_state=seed))
+    model.fit(X, np.array(labels))
+    return model
+
+
+def composition_predict(model, seqs: Sequence[str]) -> List[float]:
+    from .genome import dinuc_freqs
+    return model.predict_proba(np.array([dinuc_freqs(s) for s in seqs]))[:, 1].tolist()

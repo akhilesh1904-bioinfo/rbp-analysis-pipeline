@@ -21,6 +21,8 @@ peaks:
 negatives:
   strategy: gc-matched           # gc-matched | shuffle
   gc_candidates: 10              # candidate regions per peak for gc-matched
+  match: gc                      # gc-matched picks the candidate closest in: gc | dinucleotide (all 16
+                                 # dinucleotide frequencies; experimental, use more candidates, e.g. 50)
   source: genes_bed              # genes_bed (reference.genes_bed) | gtf (stranded UTR/exonic/intronic from reference.gtf)
   region_classes: [UTR, exonic, intronic]   # with source: gtf, which classes negatives may come from
   match_region: false            # with source: gtf, each peak's negatives come from its own region class

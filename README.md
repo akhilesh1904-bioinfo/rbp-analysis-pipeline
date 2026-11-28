@@ -10,12 +10,12 @@ For each protein the pipeline:
 2. Generates negatives matched to each peak's **length, chromosome, strand and GC content** (and optionally its **region class**: UTR, exonic or intronic), each lying entirely inside a region set you choose, then **checks** that negatives resemble positives in region and strand
 3. Extracts sequences in the **RNA sense** (minus-strand peaks are reverse-complemented)
 4. Trains a 1D CNN and a k-mer logistic regression on a **chromosome-held-out split**
-5. Evaluates on the test set with ROC-AUC, PR-AUC, precision, recall, F1, MCC, Brier score, confusion matrices and calibration, with **bootstrap 95% CIs** that resample each peak together with its matched negative (or all pairs from one gene), **paired significance tests** (CNN vs LR vs a **GC-content-only baseline**) and optional **multi-seed** mean ± SD
+5. Evaluates on the test set with ROC-AUC, PR-AUC, precision, recall, F1, MCC, Brier score, confusion matrices and calibration, with **bootstrap 95% CIs** that resample each peak together with its matched negative (or all pairs from one gene), **paired significance tests** (CNN vs LR vs **GC-only** and **dinucleotide-composition** baselines) and optional **multi-seed** mean ± SD
 6. Checks for **sequence leakage**: val/test sequences identical to, reverse-complementary to, or sharing a 20-mer with training sequences (report or remove)
 7. Validates the **genome build** (GRCh38 vs GRCh37 by chr1 length) and flags peaks that run past chromosome ends
 8. Annotates peaks as UTR / exonic / intronic / intergenic, **strand-aware**
 9. **Interprets the models**: in-silico mutagenesis (or saliency) on held-out test peaks, aggregated by position and k-mer; CNN filter motifs; top logistic-regression k-mers; known-motif enrichment; de novo motifs with **STREME** and comparison with known RBP motifs by **Tomtom**; optional **g:Profiler** enrichment of bound genes against an explicit background
-10. Writes a predictions table, figures, metrics, a run log, a Word report and full run metadata
+10. Writes a predictions table, figures, metrics, a run log, a Word report, full run metadata and the trained models, which `rbp-pipeline predict` and `rbp-pipeline evaluate` reuse on new data
 
 ## Installation
 
@@ -81,7 +81,8 @@ Results go to `<output_dir>/<name>/`:
 | `figures/interp_*.png` | importance profile around the peak centre, per-base importance logos for top test peaks, CNN filter logos, top CNN and LR k-mers, STREME motif logos |
 | `<name>_report.docx` | summary report with interpretation and methods |
 | `pipeline.log`, `run_info.json` | full log; exact config and software versions |
-| `positives.fa`, `negatives.fa`, `*_negatives.bed`, `<name>_cnn.pt` | intermediate data and model weights |
+| `<name>_cnn.pt`, `<name>_lr.joblib`, `<name>_composition.joblib`, `model_card.json` | saved models and what is needed to reuse them (`rbp-pipeline predict` / `evaluate`) |
+| `positives.fa`, `negatives.fa`, `*_negatives.bed` | intermediate data |
 
 Only peaks with `split == test` were unseen during training. Scores for train/val peaks are optimistic and should not be used as evidence of performance.
 
@@ -90,6 +91,10 @@ Only peaks with `split == test` were unseen during training. Scores for train/va
 eCLIP peaks often lie in exons and UTRs, which are GC-richer than the introns that dominate randomly sampled genic background. With unmatched negatives, a model can score a high AUC simply by detecting GC content. Every run prints the mean GC of positives and negatives and a GC-only baseline AUC. A model is learning something beyond composition only to the extent that it beats this baseline.
 
 In practice the difference is large: with negatives shuffled anywhere within genes, GC content alone can reach an AUC around 0.8 for exon- and UTR-binding proteins, so a model's headline AUC says little until it is compared with this baseline. With GC-, strand- and region-matched negatives the baseline falls to about 0.5, and whatever the models achieve above it is sequence signal.
+
+A second baseline, **dinucleotide composition**, is a logistic regression on the 16 dinucleotide frequencies, trained on the training chromosomes. It shows how far composition beyond GC (CpG and UpA depletion, purine richness) separates positives from negatives. Read it with care: a strong motif also shifts dinucleotide frequencies, so this baseline can partly detect real binding preference, and a model beating it is a conservative claim.
+
+`negatives.match: dinucleotide` (experimental) picks, among each peak's candidates, the one closest in all 16 dinucleotide frequencies rather than in GC alone; `negatives.max_gc_diff` still applies. Matching 16 numbers needs more candidates (`gc_candidates: 50` or more), and the run reports the dinucleotide distance within pairs either way.
 
 ## Strand and region matching
 
@@ -139,6 +144,22 @@ Matched negatives remove the most obvious shortcuts, not all of them. Keep these
 - **Held-out chromosomes are not independent biology.** Paralogous genes, repeat families and shared regulatory programmes span chromosomes, and the leakage check finds only near-identical sequence. Performance on held-out chromosomes can still be optimistic for genuinely new transcripts.
 - **One experiment, one cell line.** A model trained on one eCLIP experiment learns that experiment's binding together with its cell line's transcriptome and the assay's biases (crosslinking preferences, mappability). How well it transfers to another cell line or replicate is a separate question that held-out chromosomes do not answer.
 - **Uncertainty covers one test split.** Bootstrap intervals resample the test set; they do not include variation from choosing other test chromosomes or from the negative sampling itself (rerunning with a different `seed` shows the latter).
+
+## Reusing trained models
+
+Every run saves its models with a `model_card.json` that records the sequence length, k-mers, peak window, genome, and which chromosomes were used for training, validation and testing.
+
+```bash
+# score any BED (sequences read on each interval's strand, resized as in training)
+rbp-pipeline predict --model results/MY_PROTEIN --input candidate_sites.bed --out scored/
+
+# test the models on another dataset without retraining, e.g. the same protein in another cell line
+rbp-pipeline evaluate other_cell_line.yaml --model results/MY_PROTEIN
+```
+
+`predict` writes `predictions.csv` with CNN, LR and ensemble scores and a `model_saw_chromosome` column; scores on the training and validation chromosomes are optimistic.
+
+`evaluate` takes a normal config for the new dataset (its own `name`, `input`, references and negative settings, e.g. that cell line's `expressed_genes`). Peaks, negatives, pairing and QC are built exactly as in `run`, but the split chromosomes are taken from the models and only the new dataset's test chromosomes are scored, so no locus the models were trained on is evaluated; the same site bound in both cell lines would otherwise count as transfer. It reports all test metrics with grouped bootstrap CIs, the GC and dinucleotide baselines (the latter refit on the new dataset's training chromosomes), and the models' AUC on their own test set next to the new one. A drop between the two measures how much of what the models learned was specific to the training experiment, though differences in the transcriptome between cell lines contribute to it too.
 
 ## Recommended settings for reporting results
 
@@ -197,6 +218,7 @@ src/rbp_pipeline/
   preprocessing.py       BED parsing, filters, windowing
   negative_sampling.py   length/chromosome/strand(/region)-matched candidates, exclusions, GC matching, region QC
   expression.py          expressed-gene lists / TPM tables, clipping negative regions to expressed genes
+  inference.py           saving and loading models (model_card.json), scoring new BEDs
   sequence_extraction.py RNA-sense sequences, FASTA output
   dataset.py             chromosome splits, one-hot and k-mer encodings
   models.py              CNN and logistic regression
