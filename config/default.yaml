@@ -28,6 +28,14 @@ negatives:
   qc: true                       # warn if negatives differ from positives in region class or strand (needs gtf)
   bed: null                      # pre-computed negatives BED (skips generation)
   max_gc_diff: null              # gc-matched: drop candidates more than this GC fraction from their peak (e.g. 0.05)
+  expressed_genes: null          # genes expressed in the cell line: a gene list (symbols or Ensembl IDs, one per line)
+                                 # or expression table(s) with a TPM column, e.g. ENCODE gene quantifications
+                                 # (several files are averaged); negatives come only from these genes (needs gtf)
+  min_tpm: 1.0                   # with tables: mean TPM needed to count as expressed
+  tpm_column: TPM                # with tables: name of the TPM column
+  exclude: []                    # extra BEDs negatives must not overlap, e.g. each replicate's full peak set
+                                 # (the input BED, all of it, is always excluded)
+  exclude_padding: 0             # bp added on both sides of every excluded interval
 
 split:
   test_chroms: [chr21, chr22, chrX]

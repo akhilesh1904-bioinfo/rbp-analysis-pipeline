@@ -13,7 +13,7 @@ from .dataset import assign_splits, balance_splits_grouped
 from .genome import Genome, check_assembly, check_peaks_within_genome, check_reference_naming
 from .leakage import check_leakage
 from .models import DEVICE, set_seed
-from .negative_sampling import (gc_summary, generate_candidates, log_matching, matching_report, region_qc,
+from .negative_sampling import (build_exclusion_bed, gc_summary, generate_candidates, log_matching, matching_report, region_qc,
                                 select_gc_matched)
 from .preprocessing import read_bed, validate_bed, write_cleaned_bed
 from .reporting import (generate_word_report, make_plots, save_metrics, save_predictions,
@@ -76,17 +76,19 @@ def run(cfg: Config) -> Dict[str, Any]:
 
     # Region annotation of positives (needed early for region-matched negatives and the region QC)
     pos_annot = None
-    if gtf and (cfg.steps.annotation or (n.qc and not n.bed) or n.match_region):
+    if gtf and (cfg.steps.annotation or (n.qc and not n.bed) or n.match_region or n.expressed_genes):
         pos_annot = annotate_regions(peaks_df, gtf, out_dir, cache, quiet=True)[
             ["peak_id", "region_type", "gene_name", "gene_type", "antisense"]]
 
     # 2. Negatives (candidates)
     neg_bed = out_dir / f"{cfg.name}_negatives.bed"
+    expression, exclusion = None, None
     if cfg.negatives.bed:
         strategy = "provided"
         log.info(f"\n[2/9] Using provided negatives: {cfg.negatives.bed}")
         neg_df = read_bed(Path(cfg.negatives.bed), "neg")
     else:
+        log.info("\n[2/9] Generating negatives...")
         strategy = n.strategy
         rounds = n.gc_candidates if strategy == "gc-matched" else 1
         groups = None
@@ -97,8 +99,13 @@ def run(cfg: Config) -> Dict[str, Any]:
                 groups = dict(zip(pos_annot["peak_id"], pos_annot["region_type"]))
         else:
             regions = regions_bed
+        if n.expressed_genes:
+            regions, expression = _expression_regions(cfg, regions, gtf, pos_annot, out_dir, cache)
+        exclude_bed = out_dir / "negatives_exclude.bed"
+        exclusion = build_exclusion_bed(exclude_bed, out_dir / "peaks_cleaned.bed", Path(cfg.input),
+                                        n.exclude, n.exclude_padding, genome.chrom_sizes())
         generate_candidates(out_dir / "peaks_cleaned.bed", genome, regions, neg_bed, rounds, cfg.seed,
-                            strand_aware=n.strand_aware, peak_groups=groups)
+                            strand_aware=n.strand_aware, peak_groups=groups, exclude_bed=exclude_bed, header=False)
         neg_df = read_bed(neg_bed, "neg")
 
     # 3. Sequences (+ GC matching)
@@ -135,7 +142,8 @@ def run(cfg: Config) -> Dict[str, Any]:
     results = train_and_score(data, cfg, out_dir, test_groups)
     results.update(negative_strategy=strategy, gc_positive=pos_gc, gc_negative=neg_gc,
                    n_test=len(data["test"][1]), leakage=leakage, negatives_qc=negatives_qc,
-                   matching=matching, balance=balance)
+                   matching=matching, balance=balance,
+                   expression=expression, exclusion=exclusion)
 
     # 5-8. Outputs
     make_plots(results, out_dir, cfg.name)
@@ -190,3 +198,29 @@ def _bootstrap_groups(cfg: Config, test: Dict[str, List[str]], balance_mode: str
         log.info("  Note: evaluation.bootstrap_unit: gene needs reference.gtf; resampling pairs instead")
         return test["pair"]
     return test[unit]
+
+
+def _expression_regions(cfg: Config, regions, gtf: Path, pos_annot, out_dir: Path, cache: Path):
+    """Clip the negative regions to genes expressed in the cell line; returns (regions, summary)."""
+    from .expression import (bp_total, expressed_gene_bed, positive_expression_qc, read_expressed_genes,
+                             restrict_regions)
+    n = cfg.negatives
+    log.info("  Restricting negatives to expressed genes...")
+    genes, info = read_expressed_genes(n.expressed_genes, n.min_tpm, n.tpm_column)
+    work = out_dir / "_expression"
+    work.mkdir(exist_ok=True)
+    bed, names, n_found = expressed_gene_bed(gtf, genes, work / "expressed_genes.bed", cache)
+    info.update(n_found_in_gtf=n_found, n_gtf_genes=len(names))
+    log.info(f"  Found in the GTF    : {n_found:,} of {len(genes):,} expressed genes")
+    stranded = n.strand_aware
+    before = {k: bp_total(v) for k, v in ({"all": regions} if isinstance(regions, Path) else regions).items()}
+    regions = restrict_regions(regions, bed, work, stranded=stranded)
+    after = {k: bp_total(v) for k, v in ({"all": regions} if isinstance(regions, Path) else regions).items()}
+    info["region_bp"] = {k: {"before": before[k], "after": after[k]} for k in before}
+    for k in before:
+        frac = after[k] / before[k] if before[k] else 0.0
+        log.info(f"    {k:<10}: {after[k] / 1e6:,.1f} of {before[k] / 1e6:,.1f} Mb kept ({100 * frac:.0f}%)")
+        if after[k] == 0:
+            log.warning(f"    WARNING: no {k} region left after the expression filter")
+    info.update(positive_expression_qc(pos_annot, names))
+    return regions, info
