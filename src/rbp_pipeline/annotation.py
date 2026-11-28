@@ -31,6 +31,20 @@ REGION_CLASSES = ("UTR", "exonic", "intronic")
 FEATURE_INDEX_VERSION = "v2"     # bump when the cached feature BED layout changes
 
 
+def atomic_write_text(path: Path, text: str) -> None:
+    """Write via a temporary file and rename, so parallel runs sharing a cache never read half a file."""
+    path = Path(path)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
+def cache_dir_for(output_dir: str) -> Path:
+    """Folder for reusable reference indexes: $RBP_PIPELINE_CACHE if set (shared between runs), else <output_dir>/_cache."""
+    env = os.environ.get("RBP_PIPELINE_CACHE")
+    return Path(env).expanduser() if env else Path(output_dir) / "_cache"
+
+
 def feature_bed_from_gtf(gtf: Path, cache_dir: Path) -> Path:
     """
     Build (or reuse) a deduplicated, sorted BED of GTF features:
@@ -43,7 +57,7 @@ def feature_bed_from_gtf(gtf: Path, cache_dir: Path) -> Path:
         return cached
 
     log.info("  Building GTF feature index (one-off, ~1-2 min for GENCODE)...")
-    unsorted = cached.with_suffix(".unsorted")
+    unsorted = cached.with_name(f".{cached.name}.{os.getpid()}.unsorted")
     with open(gtf) as fin, open(unsorted, "w") as fout:
         for line in fin:
             if line.startswith("#"):
@@ -56,7 +70,9 @@ def feature_bed_from_gtf(gtf: Path, cache_dir: Path) -> Path:
             region, _ = FEATURE_CLASSES[cols[2]]
             fout.write(f"{cols[0]}\t{int(cols[3]) - 1}\t{cols[4]}\t{m.group(1) if m else '.'}\t{region}\t"
                        f"{cols[6]}\t{t.group(1) if t else '.'}\n")
-    _sort_bed(unsorted, cached, unique=True)
+    tmp_sorted = cached.with_name(f".{cached.name}.{os.getpid()}.tmp")
+    _sort_bed(unsorted, tmp_sorted, unique=True)
+    os.replace(tmp_sorted, cached)
     unsorted.unlink(missing_ok=True)
     return cached
 
@@ -190,7 +206,7 @@ def _merge_stranded(lines: Iterable[str], label: str) -> str:
 def _subtract(a: str, b: str, work_dir: Path) -> str:
     if not a or not b:
         return a
-    fa, fb = work_dir / "_sub_a.bed", work_dir / "_sub_b.bed"
+    fa, fb = work_dir / f"_sub_a.{os.getpid()}.bed", work_dir / f"_sub_b.{os.getpid()}.bed"
     fa.write_text(a); fb.write_text(b)
     try:
         return _run(["bedtools", "subtract", "-s", "-a", str(fa), "-b", str(fb)])
@@ -225,7 +241,7 @@ def region_beds_from_gtf(gtf: Path, cache_dir: Path) -> Dict[str, Path]:
     genes = _merge_stranded(by_class["intronic"], "intronic")
     sets = {"UTR": utr, "exonic": _subtract(exons, utr, cache_dir), "intronic": _subtract(genes, exons, cache_dir)}
     for cls, text in sets.items():
-        out[cls].write_text(text)
+        atomic_write_text(out[cls], text)
     return out
 
 

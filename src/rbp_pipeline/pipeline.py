@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from . import __version__
-from .annotation import annotate_regions, log_breakdown, region_beds_from_gtf, skip_annotation
+from .annotation import annotate_regions, cache_dir_for, log_breakdown, region_beds_from_gtf, skip_annotation
 from .config import Config, validate
 from .dataset import assign_splits, balance_splits_grouped
 from .genome import Genome, check_assembly, check_peaks_within_genome, check_reference_naming
@@ -71,7 +71,7 @@ def prepare_data(cfg: Config, out_dir: Path) -> Dict[str, Any]:
     regions_bed = None if (n.bed or n.source == "gtf") else Path(cfg.reference.genes_bed)
     check_reference_naming(genome, regions_bed)
     gtf = Path(cfg.reference.gtf) if cfg.reference.gtf else None
-    cache = Path(cfg.output_dir) / "_cache"
+    cache = cache_dir_for(cfg.output_dir)
     check_assembly(genome, cfg.reference.assembly)
 
     # 1. Peaks
@@ -162,6 +162,7 @@ def run(cfg: Config) -> Dict[str, Any]:
     results = train_and_score(data, cfg, out_dir, prep["test_groups"])
     results.update(prep["summary"])
     save_models(results, cfg, prep["chroms_by_split"], out_dir)
+    save_test_scores(prep, results, out_dir / f"{cfg.name}_test_scores.csv")
     plot_composition(pos_df, neg_df, out_dir / "figures", cfg.name)
 
     # 5-8. Outputs
@@ -252,7 +253,7 @@ def evaluate(cfg: Config, model_dir: Path) -> Dict[str, Any]:
 
     make_plots(results, out_dir, cfg.name)
     plot_composition(prep["pos_df"], prep["neg_df"], out_dir / "figures", cfg.name)
-    _save_test_pairs(prep, scores, out_dir / f"{cfg.name}_test_predictions.csv")
+    save_test_scores(prep, results, out_dir / f"{cfg.name}_test_scores.csv")
     save_metrics(results, out_dir, cfg.name)
     if cfg.steps.html_report:
         methods = methods_text(cfg, results, len(prep["pos_df"]))
@@ -266,15 +267,18 @@ def evaluate(cfg: Config, model_dir: Path) -> Dict[str, Any]:
     return results
 
 
-def _save_test_pairs(prep: Dict[str, Any], scores: Dict[str, list], path: Path) -> None:
-    """Scores of the test sequences, with labels and the peak each one belongs to."""
+def save_test_scores(prep: Dict[str, Any], results: Dict[str, Any], path: Path) -> None:
+    """Every test sequence with its label, pair / gene group and all model and baseline scores (used by compare)."""
     import pandas as pd
     seqs, labels = prep["data"]["test"]
     df = pd.DataFrame({"label": labels, "pair": prep["groups"]["test"]["pair"], "gene_group": prep["groups"]["test"]["gene"],
-                       "cnn_prob": scores["cnn"], "lr_prob": scores["lr"], "mean_prob": scores["ensemble"],
-                       "sequence": seqs})
+                       "cnn_prob": results["cnn_probs"], "lr_prob": results["lr_probs"], "mean_prob": results["mean_probs"],
+                       "gc_baseline": results["gc_scores"]})
+    if results.get("dinuc_scores") is not None:
+        df["dinuc_baseline"] = results["dinuc_scores"]
+    df["sequence"] = seqs
     df.to_csv(path, index=False)
-    log.info(f"  Test predictions    : {path}")
+    log.info(f"  Test-set scores     : {path}")
 
 
 def _save_qc(qc: Dict[str, Any], path: Path) -> None:

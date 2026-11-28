@@ -7,6 +7,8 @@ Command line.
     rbp-pipeline make-regions --gtf gencode.gtf --out-dir ~/ref   # stranded UTR/exonic/intronic BEDs
     rbp-pipeline predict --model results/MY_PROTEIN --input new_peaks.bed --out scored/
     rbp-pipeline evaluate other_cell_line.yaml --model results/MY_PROTEIN
+    rbp-pipeline compare results/PROTEIN_A results/PROTEIN_B --out results/compare
+    rbp-pipeline demo --out demo/                                 # small synthetic dataset, no downloads
 
 `run_rbp_analysis.py` (the original flag-based interface) still works via `legacy_main`.
 """
@@ -55,6 +57,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     ev_p.add_argument("--model", required=True, help="Results folder of the run whose models to test")
     ev_p.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE")
 
+    cmp_p = sub.add_parser("compare", help="Compare several runs (and evaluations) side by side")
+    cmp_p.add_argument("runs", nargs="+", help="Results folders of runs or evaluations")
+    cmp_p.add_argument("--out", required=True, help="Output folder (compare_report.html, compare_metrics.csv)")
+
+    demo_p = sub.add_parser("demo", help="Write a small synthetic dataset (genome, GTF, peaks, configs)")
+    demo_p.add_argument("--out", required=True, help="Folder to create")
+
     args = p.parse_args(argv)
     try:
         if args.command == "default-config":
@@ -62,6 +71,17 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0
         if args.command == "make-regions":
             return make_regions(args.gtf, args.out_dir)
+        if args.command == "demo":
+            from .demo import make_demo
+            paths = make_demo(args.out)
+            print(f"Demo dataset written to {args.out}\n  configs: {paths['configs']}\n"
+                  f"  try:    cd {args.out} && rbp-pipeline run configs/RBP_A_CELL1.yaml")
+            return 0
+        if args.command == "compare":
+            from .compare import compare_runs
+            _plain_logging()
+            compare_runs([__import__("pathlib").Path(r) for r in args.runs], __import__("pathlib").Path(args.out))
+            return 0
         if args.command == "predict":
             return predict(args.model, args.input, args.out, args.genome, args.window)
         cfg = load_config(args.config, args.overrides)
@@ -81,14 +101,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
 
 
+def _plain_logging() -> None:
+    import logging
+    logging.getLogger("rbp_pipeline").handlers.clear()
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    logging.getLogger("rbp_pipeline").propagate = True
+    logging.getLogger("rbp_pipeline").setLevel(logging.INFO)
+
+
 def predict(model: str, input_bed: str, out: str, genome: Optional[str], window: str) -> int:
     import logging
     from pathlib import Path
     from .inference import predict_bed
 
-    logging.getLogger("rbp_pipeline").handlers.clear()
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
-    logging.getLogger("rbp_pipeline").propagate = True
+    _plain_logging()
     if str(window).lower() in ("none", "null"):
         win = None
     elif window == "model":

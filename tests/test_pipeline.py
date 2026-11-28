@@ -355,7 +355,7 @@ def test_saved_models_predict_and_evaluate(synthetic_config, capsys):
     for k in ("cnn", "lr"):
         assert ev["metrics"][k]["roc_auc"] == pytest.approx(res["metrics"][k]["roc_auc"], abs=1e-6)
     ev_out = d["tmp"] / "results" / "SYN_EVAL"
-    assert (ev_out / "SYN_EVAL_metrics.json").exists() and (ev_out / "SYN_EVAL_test_predictions.csv").exists()
+    assert (ev_out / "SYN_EVAL_metrics.json").exists() and (ev_out / "SYN_EVAL_test_scores.csv").exists()
     assert json.loads((ev_out / "SYN_EVAL_metrics.json").read_text())["models"]["name"] == "SYN"
     ev_report = (ev_out / "SYN_EVAL_report.html").read_text()
     assert "Model evaluation: SYN_EVAL" in ev_report and "own test set" in ev_report

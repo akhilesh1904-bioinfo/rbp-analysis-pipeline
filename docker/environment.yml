@@ -1,0 +1,19 @@
+# Conda environment baked into the Docker image (CPU only)
+name: base
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.11
+  - pytorch=*=cpu*
+  - numpy
+  - pandas
+  - scikit-learn
+  - matplotlib
+  - pyyaml
+  - bedtools>=2.30
+  - samtools>=1.15
+  - meme>=5.4
+  - nodejs
+  - procps-ng          # `ps`, which Nextflow uses to monitor tasks
+  - pip

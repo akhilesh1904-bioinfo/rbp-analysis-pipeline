@@ -23,3 +23,32 @@ jobs:
           pip install -e ".[dev]"
       - name: Run tests
         run: pytest -v
+
+  nextflow-demo:
+    # the Nextflow workflow end to end on the synthetic demo: 2 runs, 1 cross-dataset evaluation, compare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install bedtools, samtools and the package
+        run: |
+          sudo apt-get update && sudo apt-get install -y bedtools samtools
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e .
+      - name: Install Nextflow
+        run: |
+          curl -s https://get.nextflow.io | bash
+          sudo mv nextflow /usr/local/bin/
+      - name: Run the demo workflow
+        run: nextflow run . -profile test
+      - name: Check outputs
+        run: |
+          for d in RBP_A_CELL1 RBP_B_CELL1 RBP_A_CELL2; do test -f results_demo/$d/${d}_report.html; done
+          test -f results_demo/compare/compare_report.html
+          cat results_demo/compare/compare_metrics.csv | cut -d, -f1-6
