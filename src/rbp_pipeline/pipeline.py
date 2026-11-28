@@ -19,6 +19,7 @@ from .preprocessing import read_bed, validate_bed, write_cleaned_bed
 from .reporting import (generate_word_report, make_plots, save_metrics, save_predictions,
                         save_run_info)
 from .sequence_extraction import extract_sequences, write_fasta
+from .inference import save_models
 from .training import train_and_score
 
 log = logging.getLogger("rbp_pipeline")
@@ -35,7 +36,7 @@ def setup_logging(out_dir: Path) -> None:
         log.addHandler(handler)
 
 
-def run(cfg: Config) -> Dict[str, Any]:
+def _start(cfg: Config, title: str) -> Path:
     validate(cfg)
     out_dir = cfg.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -44,7 +45,7 @@ def run(cfg: Config) -> Dict[str, Any]:
     set_seed(cfg.seed)
 
     log.info("=" * 65)
-    log.info(f"  RBP ANALYSIS PIPELINE v{__version__}")
+    log.info(f"  {title} v{__version__}")
     log.info(f"  Protein      : {cfg.name}")
     log.info(f"  Input        : {cfg.input}")
     log.info(f"  Genome       : {cfg.reference.genome}")
@@ -59,7 +60,12 @@ def run(cfg: Config) -> Dict[str, Any]:
     log.info("=" * 65)
     log.info(f"  Output dir   : {out_dir}")
     save_run_info(cfg, out_dir)
+    return out_dir
 
+
+def prepare_data(cfg: Config, out_dir: Path) -> Dict[str, Any]:
+    """Steps 1-3: peaks, negatives, sequences, QC, splits, leakage check and balancing."""
+    n = cfg.negatives
     genome = Genome(Path(cfg.reference.genome))
     regions_bed = None if (n.bed or n.source == "gtf") else Path(cfg.reference.genes_bed)
     check_reference_naming(genome, regions_bed)
@@ -111,8 +117,9 @@ def run(cfg: Config) -> Dict[str, Any]:
     # 3. Sequences (+ GC matching)
     pos_df, neg_df = extract_sequences(peaks_df, neg_df, genome, out_dir, cfg.model.max_len)
     if strategy == "gc-matched":
-        log.info(f"  Selecting GC-matched negatives from {len(neg_df):,} candidates...")
-        neg_df = select_gc_matched(pos_df, neg_df, n.max_gc_diff)
+        log.info(f"  Selecting {'dinucleotide' if n.match == 'dinucleotide' else 'GC'}-matched negatives "
+                 f"from {len(neg_df):,} candidates...")
+        neg_df = select_gc_matched(pos_df, neg_df, n.max_gc_diff, n.match)
         neg_df[["chrom", "start", "end", "source_peak"]].assign(score=0, strand=neg_df["strand"]) \
             .to_csv(neg_bed, sep="\t", index=False, header=False)
         write_fasta(neg_df, "neg_id", out_dir / "negatives.fa")
@@ -139,11 +146,21 @@ def run(cfg: Config) -> Dict[str, Any]:
     gene_of = dict(zip(pos_annot["peak_id"], pos_annot["gene_name"])) if pos_annot is not None else None
     data, groups, balance = balance_splits_grouped(pos_df, neg_df, cfg.seed, cfg.split.balance, gene_of)
     test_groups = _bootstrap_groups(cfg, groups["test"], balance["mode"], gene_of is not None)
-    results = train_and_score(data, cfg, out_dir, test_groups)
-    results.update(negative_strategy=strategy, gc_positive=pos_gc, gc_negative=neg_gc,
+    chroms_by_split = {sp: sorted(set(pos_df.loc[pos_df["split"] == sp, "chrom"])) for sp in ("train", "val", "test")}
+    summary = dict(negative_strategy=strategy, gc_positive=pos_gc, gc_negative=neg_gc,
                    n_test=len(data["test"][1]), leakage=leakage, negatives_qc=negatives_qc,
-                   matching=matching, balance=balance,
-                   expression=expression, exclusion=exclusion)
+                   matching=matching, balance=balance, expression=expression, exclusion=exclusion)
+    return {"pos_df": pos_df, "neg_df": neg_df, "pos_annot": pos_annot, "data": data, "groups": groups,
+            "test_groups": test_groups, "chroms_by_split": chroms_by_split, "summary": summary}
+
+
+def run(cfg: Config) -> Dict[str, Any]:
+    out_dir = _start(cfg, "RBP ANALYSIS PIPELINE")
+    prep = prepare_data(cfg, out_dir)
+    pos_df, neg_df, pos_annot, data = prep["pos_df"], prep["neg_df"], prep["pos_annot"], prep["data"]
+    results = train_and_score(data, cfg, out_dir, prep["test_groups"])
+    results.update(prep["summary"])
+    save_models(results, cfg, prep["chroms_by_split"], out_dir)
 
     # 5-8. Outputs
     make_plots(results, out_dir, cfg.name)
@@ -178,6 +195,71 @@ def run(cfg: Config) -> Dict[str, Any]:
     log.info(f"\n  Results  : {out_dir}")
     log.info("=" * 65)
     return results
+
+
+def evaluate(cfg: Config, model_dir: Path) -> Dict[str, Any]:
+    """
+    Test saved models on another dataset (e.g. the same protein in another cell line) without
+    retraining them. `cfg` describes the new dataset; its peaks, negatives and pairing are built
+    exactly as in `run`, but the split chromosomes are taken from the models, and only the new
+    dataset's test chromosomes (never seen by the models) are scored.
+    """
+    from .inference import load_models, score_sequences
+    from .models import train_composition_baseline
+    from .training import _log_metrics, score_test
+
+    models = load_models(Path(model_dir))
+    card = models["card"]
+    notes = []
+    for key in ("test_chroms", "val_chroms"):
+        if list(getattr(cfg.split, key)) != card["split"][key]:
+            notes.append(f"split.{key} set to the models' {card['split'][key]} (was {getattr(cfg.split, key)})")
+            setattr(cfg.split, key, list(card["split"][key]))
+    cfg.model.max_len = card["model"]["max_len"]
+    if cfg.peaks.window != card["peaks"]["window"]:
+        notes.append(f"peaks.window is {cfg.peaks.window} but the models were trained with "
+                     f"{card['peaks']['window']}; scores may not be comparable")
+    out_dir = _start(cfg, "RBP MODEL EVALUATION")
+    log.info(f"  Models       : {card['name']} from {models['dir']} (v{card['rbp_pipeline_version']})")
+    for note in notes:
+        log.info(f"  Note: {note}")
+    prep = prepare_data(cfg, out_dir)
+    data = prep["data"]
+
+    log.info("\n[4/9] Scoring the held-out test chromosomes with the saved models...")
+    test_seqs, labels = data["test"]
+    scores = score_sequences(models, test_seqs)
+    # the composition baseline is refit on the new dataset's training chromosomes: it measures how
+    # separable this dataset's positives and negatives are by composition alone
+    comp = train_composition_baseline(*data["train"], seed=cfg.seed)
+    results = score_test(scores, test_seqs, labels, comp, cfg, prep["test_groups"])
+    results.update(prep["summary"])
+    results["models"] = {"dir": str(models["dir"]), "name": card["name"], "trained_on": card.get("input"),
+                         "test_roc_auc_on_training_dataset": card.get("test_roc_auc")}
+    _log_metrics(results["metrics"], results["comparisons"], None, cfg.evaluation.bootstrap > 0)
+    orig = card.get("test_roc_auc") or {}
+    if orig:
+        log.info("\n  ROC-AUC on the models' own test set vs this dataset:")
+        for k in ("cnn", "lr", "ensemble"):
+            if k in orig:
+                log.info(f"    {k:<10}: {orig[k]:.3f} -> {results['metrics'][k]['roc_auc']:.3f}")
+
+    make_plots(results, out_dir, cfg.name)
+    _save_test_pairs(prep, scores, out_dir / f"{cfg.name}_test_predictions.csv")
+    save_metrics(results, out_dir, cfg.name)
+    log.info(f"\n  Results  : {out_dir}")
+    return results
+
+
+def _save_test_pairs(prep: Dict[str, Any], scores: Dict[str, list], path: Path) -> None:
+    """Scores of the test sequences, with labels and the peak each one belongs to."""
+    import pandas as pd
+    seqs, labels = prep["data"]["test"]
+    df = pd.DataFrame({"label": labels, "pair": prep["groups"]["test"]["pair"], "gene_group": prep["groups"]["test"]["gene"],
+                       "cnn_prob": scores["cnn"], "lr_prob": scores["lr"], "mean_prob": scores["ensemble"],
+                       "sequence": seqs})
+    df.to_csv(path, index=False)
+    log.info(f"  Test predictions    : {path}")
 
 
 def _save_qc(qc: Dict[str, Any], path: Path) -> None:

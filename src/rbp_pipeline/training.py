@@ -11,7 +11,8 @@ from .config import Config
 from .dataset import SplitData
 from .evaluation import (bootstrap_ci, compute_metrics, gc_scores, paired_bootstrap_diff,
                          summarise_seeds)
-from .models import cnn_predict, lr_predict, train_cnn, train_lr
+from .models import (cnn_predict, composition_predict, lr_predict, train_cnn, train_composition_baseline,
+                     train_lr)
 
 log = logging.getLogger("rbp_pipeline")
 
@@ -48,16 +49,36 @@ def train_and_score(data: SplitData, cfg: Config, out_dir: Path,
         if i == 0:
             primary = run
 
-    weights = out_dir / f"{cfg.name}_cnn.pt"
-    torch.save(primary["cnn_model"].state_dict(), weights)
-    log.info(f"  CNN weights saved   : {weights} (seed {seeds[0]})")
-
-    gc = gc_scores(test_seqs)
+    comp_model = train_composition_baseline(*data["train"], seed=seeds[0])
     metrics = dict(per_seed[0])
-    metrics["gc_baseline"] = compute_metrics(labels, gc, threshold=None)
+    scores = {"cnn": primary["cnn_probs"], "lr": primary["lr_probs"], "ensemble": primary["mean_probs"]}
+    out = score_test(scores, test_seqs, labels, comp_model, cfg, test_groups, metrics)
+    out.update({
+        "seed_summary": summarise_seeds(per_seed) if len(seeds) > 1 else None, "seeds": seeds,
+        "cnn_model": primary["cnn_model"], "cnn_history": primary["cnn_history"],
+        "lr_clf": primary["lr_clf"], "lr_vec": primary["lr_vec"], "composition_model": comp_model,
+    })
+    _log_metrics(out["metrics"], out["comparisons"], out["seed_summary"], ev.bootstrap > 0)
+    return out
 
-    scores = {"cnn": primary["cnn_probs"], "lr": primary["lr_probs"], "ensemble": primary["mean_probs"],
-              "gc_baseline": gc}
+
+def score_test(scores: Dict[str, Sequence[float]], test_seqs: Sequence[str], labels: Sequence[int],
+               comp_model, cfg: Config, test_groups: Optional[Sequence[str]] = None,
+               metrics: Optional[Dict[str, Dict]] = None) -> Dict[str, Any]:
+    """
+    Metrics, baselines, bootstrap CIs and paired comparisons for model scores on a test set.
+    `scores` holds cnn / lr / ensemble probabilities; `metrics` may already hold their point metrics.
+    """
+    ev = cfg.evaluation
+    scores = dict(scores)
+    metrics = dict(metrics or {m: compute_metrics(labels, scores[m], ev.threshold) for m in MODELS})
+    gc = gc_scores(test_seqs)
+    comp = composition_predict(comp_model, test_seqs) if comp_model is not None else None
+    metrics["gc_baseline"] = compute_metrics(labels, gc, threshold=None)
+    scores["gc_baseline"] = gc
+    if comp is not None:
+        metrics["dinuc_baseline"] = compute_metrics(labels, comp, threshold=None)
+        scores["dinuc_baseline"] = comp
     for name, s in scores.items():
         for metric in ("roc_auc", "pr_auc"):
             lo, hi = bootstrap_ci(labels, s, metric, ev.bootstrap, seed=cfg.seed, groups=test_groups)
@@ -68,25 +89,26 @@ def train_and_score(data: SplitData, cfg: Config, out_dir: Path,
         "cnn_vs_gc_baseline": paired_bootstrap_diff(labels, scores["cnn"], gc, ev.bootstrap, cfg.seed, test_groups),
         "lr_vs_gc_baseline": paired_bootstrap_diff(labels, scores["lr"], gc, ev.bootstrap, cfg.seed, test_groups),
     }
-    seed_summary = summarise_seeds(per_seed) if len(seeds) > 1 else None
+    if comp is not None:
+        comparisons["cnn_vs_dinuc_baseline"] = paired_bootstrap_diff(labels, scores["cnn"], comp, ev.bootstrap,
+                                                                     cfg.seed, test_groups)
+        comparisons["lr_vs_dinuc_baseline"] = paired_bootstrap_diff(labels, scores["lr"], comp, ev.bootstrap,
+                                                                    cfg.seed, test_groups)
 
     n_units = len(set(test_groups)) if test_groups is not None else len(labels)
     if ev.bootstrap > 0:
         log.info(f"  Bootstrap unit      : {ev.bootstrap_unit if test_groups is not None else 'sequence'} "
                  f"({n_units:,} units resampled from {len(labels):,} test sequences)")
-    _log_metrics(metrics, comparisons, seed_summary, ev.bootstrap > 0)
-
     return {
         # headline numbers (first seed) — kept for scripts that read these keys
         "cnn_auc": metrics["cnn"]["roc_auc"], "lr_auc": metrics["lr"]["roc_auc"],
         "mean_auc": metrics["ensemble"]["roc_auc"], "gc_auc": metrics["gc_baseline"]["roc_auc"],
+        "dinuc_auc": metrics["dinuc_baseline"]["roc_auc"] if comp is not None else None,
         "metrics": metrics, "comparisons": comparisons,
         "bootstrap": {"unit": ev.bootstrap_unit if test_groups is not None else "sequence",
-                      "n_units": n_units, "n_resamples": ev.bootstrap}, "seed_summary": seed_summary, "seeds": seeds,
-        "cnn_probs": primary["cnn_probs"], "lr_probs": primary["lr_probs"], "mean_probs": primary["mean_probs"],
-        "gc_scores": gc, "test_labels": labels, "test_seqs": test_seqs,
-        "cnn_model": primary["cnn_model"], "cnn_history": primary["cnn_history"],
-        "lr_clf": primary["lr_clf"], "lr_vec": primary["lr_vec"],
+                      "n_units": n_units, "n_resamples": ev.bootstrap},
+        "cnn_probs": list(scores["cnn"]), "lr_probs": list(scores["lr"]), "mean_probs": list(scores["ensemble"]),
+        "gc_scores": gc, "dinuc_scores": comp, "test_labels": labels, "test_seqs": test_seqs,
     }
 
 
@@ -95,23 +117,25 @@ def _log_metrics(metrics: Dict, comparisons: Dict, seed_summary, with_ci: bool) 
     log.info(f"  LR   test AUC       : {metrics['lr']['roc_auc']:.4f}")
     log.info(f"  Ensemble test AUC   : {metrics['ensemble']['roc_auc']:.4f}")
     log.info(f"  GC-only baseline AUC: {metrics['gc_baseline']['roc_auc']:.4f}  (models should clearly beat this)")
+    if "dinuc_baseline" in metrics:
+        log.info(f"  Dinucleotide baseline AUC: {metrics['dinuc_baseline']['roc_auc']:.4f}  (composition only)")
 
     log.info("\n  Test-set metrics" + (" (95% bootstrap CI)" if with_ci else "") + ":")
-    log.info(f"    {'model':<12}{'ROC-AUC':<24}{'PR-AUC':<24}{'F1':>6}{'MCC':>7}{'Brier':>7}")
-    for name in ("cnn", "lr", "ensemble", "gc_baseline"):
+    log.info(f"    {'model':<15}{'ROC-AUC':<24}{'PR-AUC':<24}{'F1':>6}{'MCC':>7}{'Brier':>7}")
+    for name in [k for k in ("cnn", "lr", "ensemble", "gc_baseline", "dinuc_baseline") if k in metrics]:
         m = metrics[name]
 
         def fmt(key):
             ci = m.get(f"{key}_ci")
             return f"{m[key]:.3f}" + (f" [{ci[0]:.3f}-{ci[1]:.3f}]" if with_ci and ci else "")
         extra = (f"{m['f1']:>6.3f}{m['mcc']:>7.3f}{m['brier']:>7.3f}" if "f1" in m else f"{'—':>6}{'—':>7}{'—':>7}")
-        log.info(f"    {name:<12}{fmt('roc_auc'):<24}{fmt('pr_auc'):<24}{extra}")
+        log.info(f"    {name:<15}{fmt('roc_auc'):<24}{fmt('pr_auc'):<24}{extra}")
 
     if with_ci:
         log.info("\n  ROC-AUC differences (paired bootstrap 95% CI):")
         for key, d in comparisons.items():
             verdict = "significant" if d["ci_low"] > 0 or d["ci_high"] < 0 else "not significant"
-            log.info(f"    {key:<20}: {d['diff']:+.3f} [{d['ci_low']:+.3f}, {d['ci_high']:+.3f}]  {verdict}")
+            log.info(f"    {key:<24}: {d['diff']:+.3f} [{d['ci_low']:+.3f}, {d['ci_high']:+.3f}]  {verdict}")
 
     if seed_summary:
         n = len(next(iter(seed_summary["cnn"].values()))["values"])

@@ -8,11 +8,12 @@ from bisect import bisect_right
 from collections import defaultdict
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
+import numpy as np
 import pandas as pd
 
 from . import PipelineError
 from .annotation import bed_is_stranded
-from .genome import GRCH38_SIZES, VALID_CHROMS, Genome, gc_fraction, normalise_chrom
+from .genome import GRCH38_SIZES, VALID_CHROMS, Genome, dinuc_freqs, gc_fraction, normalise_chrom
 
 log = logging.getLogger("rbp_pipeline")
 
@@ -240,12 +241,13 @@ def _has_regions(region_lines, group, chrom, skey) -> bool:
 
 
 def select_gc_matched(pos_df: pd.DataFrame, cand_df: pd.DataFrame,
-                      max_gc_diff: Optional[float] = None) -> pd.DataFrame:
+                      max_gc_diff: Optional[float] = None, match: str = "gc") -> pd.DataFrame:
     """
     For each peak, keep the candidate (same length and chromosome, by construction) whose
-    GC content is closest to the peak's. Each genomic interval is used at most once.
-    With `max_gc_diff` (GC fraction, e.g. 0.05 = 5 points), candidates further than that
-    from their peak are not used, so a peak may end up without a negative.
+    composition is closest to the peak's: GC content (match="gc"), or the 16 dinucleotide
+    frequencies (match="dinucleotide"; L1 distance, GC difference breaks ties). Each genomic
+    interval is used at most once. With `max_gc_diff` (GC fraction, e.g. 0.05 = 5 points),
+    candidates further than that in GC are not used, so a peak may end up without a negative.
     """
     pos_gc = pos_df.set_index("peak_id")["sequence"].map(gc_fraction)
     cand = cand_df[cand_df["source_peak"].isin(pos_gc.index)].copy()
@@ -253,7 +255,13 @@ def select_gc_matched(pos_df: pd.DataFrame, cand_df: pd.DataFrame,
     cand["gc_diff"] = (cand["gc"] - cand["source_peak"].map(pos_gc)).abs()
     if max_gc_diff is not None:
         cand = cand[cand["gc_diff"] <= max_gc_diff]
-    cand = cand.sort_values(["gc_diff", "neg_id"])
+    if match == "dinucleotide":
+        pos_di = {pid: dinuc_freqs(sq) for pid, sq in zip(pos_df["peak_id"], pos_df["sequence"])}
+        cand["di_dist"] = [float(np.abs(dinuc_freqs(sq) - pos_di[pid]).sum())
+                           for sq, pid in zip(cand["sequence"], cand["source_peak"])]
+        cand = cand.sort_values(["di_dist", "gc_diff", "neg_id"])
+    else:
+        cand = cand.sort_values(["gc_diff", "neg_id"])
 
     chosen, used_peaks, used_regions = [], set(), set()
     for r in cand.itertuples():
@@ -264,7 +272,8 @@ def select_gc_matched(pos_df: pd.DataFrame, cand_df: pd.DataFrame,
         used_peaks.add(r.source_peak)
         used_regions.add(key)
 
-    out = cand.loc[chosen].sort_values("neg_id").drop(columns=["gc", "gc_diff"]).reset_index(drop=True)
+    out = cand.loc[chosen].sort_values("neg_id").drop(columns=["gc", "gc_diff", "di_dist"], errors="ignore") \
+        .reset_index(drop=True)
     n_missing = len(pos_gc) - len(out)
     if n_missing:
         why = f" within {max_gc_diff:.3f} GC" if max_gc_diff is not None else ""
@@ -297,6 +306,9 @@ def matching_report(pos_df: pd.DataFrame, neg_df: pd.DataFrame,
 
     neg = neg_df[neg_df["source_peak"].isin(pos_gc.index)]
     diff = (neg["sequence"].map(gc_fraction) - neg["source_peak"].map(pos_gc)).abs()
+    pos_seq = pos_df.set_index("peak_id")["sequence"]
+    di = pd.Series([float(np.abs(dinuc_freqs(sq) - dinuc_freqs(pos_seq[pid])).sum())
+                    for sq, pid in zip(neg["sequence"], neg["source_peak"])], dtype=float)
 
     def _mean(x):
         return float(x.mean()) if len(x) else float("nan")
@@ -306,6 +318,8 @@ def matching_report(pos_df: pd.DataFrame, neg_df: pd.DataFrame,
         "pair_gc_diff_median": float(diff.median()) if len(diff) else float("nan"),
         "pair_gc_diff_p95": float(diff.quantile(0.95)) if len(diff) else float("nan"),
         "pair_gc_diff_max": float(diff.max()) if len(diff) else float("nan"),
+        "pair_dinuc_dist_median": float(di.median()) if len(di) else float("nan"),
+        "pair_dinuc_dist_p95": float(di.quantile(0.95)) if len(di) else float("nan"),
     })
     if "chrom" in um and len(um):
         summary["unmatched_by_chrom"] = {k: int(v) for k, v in um["chrom"].value_counts().items()}
@@ -328,6 +342,8 @@ def log_matching(summary: Dict[str, Any]) -> None:
                         "test set, which may bias it. See unmatched_peaks.csv.")
     log.info(f"  Pair GC difference  : median {100 * summary['pair_gc_diff_median']:.1f}, "
              f"95th pct {100 * summary['pair_gc_diff_p95']:.1f}, max {100 * summary['pair_gc_diff_max']:.1f} points")
+    log.info(f"  Pair dinucleotide L1: median {summary['pair_dinuc_dist_median']:.3f}, "
+             f"95th pct {summary['pair_dinuc_dist_p95']:.3f} (0 = identical, 2 = disjoint)")
 
 
 def gc_summary(pos_df: pd.DataFrame, neg_df: pd.DataFrame) -> Tuple[float, float]:

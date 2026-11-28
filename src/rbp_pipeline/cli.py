@@ -5,6 +5,8 @@ Command line.
     rbp-pipeline default-config > my_protein.yaml
     rbp-pipeline validate config.yaml
     rbp-pipeline make-regions --gtf gencode.gtf --out-dir ~/ref   # stranded UTR/exonic/intronic BEDs
+    rbp-pipeline predict --model results/MY_PROTEIN --input new_peaks.bed --out scored/
+    rbp-pipeline evaluate other_cell_line.yaml --model results/MY_PROTEIN
 
 `run_rbp_analysis.py` (the original flag-based interface) still works via `legacy_main`.
 """
@@ -39,6 +41,20 @@ def main(argv: Optional[List[str]] = None) -> int:
     reg_p.add_argument("--gtf", required=True, help="GENCODE / Ensembl GTF")
     reg_p.add_argument("--out-dir", required=True, help="Folder for the BED files")
 
+    pred_p = sub.add_parser("predict", help="Score the intervals of a BED with the models saved by a run")
+    pred_p.add_argument("--model", required=True, help="Results folder of a run (contains model_card.json)")
+    pred_p.add_argument("--input", required=True, help="BED of intervals to score")
+    pred_p.add_argument("--out", required=True, help="Output folder (predictions.csv)")
+    pred_p.add_argument("--genome", default=None, help="Genome FASTA (default: the one the models were trained with)")
+    pred_p.add_argument("--window", default="model",
+                        help="Resize intervals: 'model' (as in training, default), 'none' (as given) or a width in bp")
+
+    ev_p = sub.add_parser("evaluate", help="Test saved models on another dataset described by a config, "
+                                           "e.g. the same protein in another cell line (no retraining)")
+    ev_p.add_argument("config", help="YAML config for the new dataset (its own name, input, references)")
+    ev_p.add_argument("--model", required=True, help="Results folder of the run whose models to test")
+    ev_p.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE")
+
     args = p.parse_args(argv)
     try:
         if args.command == "default-config":
@@ -46,10 +62,16 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0
         if args.command == "make-regions":
             return make_regions(args.gtf, args.out_dir)
+        if args.command == "predict":
+            return predict(args.model, args.input, args.out, args.genome, args.window)
         cfg = load_config(args.config, args.overrides)
         if args.command == "validate":
             validate(cfg)
             print(f"OK: {args.config} is valid (results would go to {cfg.out_dir})")
+            return 0
+        if args.command == "evaluate":
+            from .pipeline import evaluate
+            evaluate(cfg, args.model)
             return 0
         from .pipeline import run   # heavy imports (torch) only when actually running
         run(cfg)
@@ -57,6 +79,27 @@ def main(argv: Optional[List[str]] = None) -> int:
     except PipelineError as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
+
+
+def predict(model: str, input_bed: str, out: str, genome: Optional[str], window: str) -> int:
+    import logging
+    from pathlib import Path
+    from .inference import predict_bed
+
+    logging.getLogger("rbp_pipeline").handlers.clear()
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    logging.getLogger("rbp_pipeline").propagate = True
+    if str(window).lower() in ("none", "null"):
+        win = None
+    elif window == "model":
+        win = "model"
+    else:
+        try:
+            win = int(window)
+        except ValueError:
+            raise PipelineError(f"--window must be 'model', 'none' or a whole number, got '{window}'")
+    predict_bed(Path(model), Path(input_bed), Path(out), Path(genome) if genome else None, win)
+    return 0
 
 
 def make_regions(gtf: str, out_dir: str) -> int:

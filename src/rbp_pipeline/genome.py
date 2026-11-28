@@ -53,6 +53,23 @@ def gc_fraction(seq: str) -> float:
     return (seq.count("G") + seq.count("C")) / acgt if acgt else 0.0
 
 
+DINUCLEOTIDES = tuple(a + b for a in "ACGT" for b in "ACGT")
+_DINUC_INDEX = {d: i for i, d in enumerate(DINUCLEOTIDES)}
+
+
+def dinuc_freqs(seq: str) -> "np.ndarray":
+    """Frequencies of the 16 dinucleotides (overlapping, ACGT only; pairs with N skipped)."""
+    import numpy as np
+    v = np.zeros(16)
+    s = seq.upper().replace("U", "T")
+    for i in range(len(s) - 1):
+        j = _DINUC_INDEX.get(s[i:i + 2])
+        if j is not None:
+            v[j] += 1
+    total = v.sum()
+    return v / total if total else v
+
+
 def region_key(chrom: str, start: int, end: int) -> str:
     """samtools-style 1-based inclusive region for a 0-based half-open BED interval."""
     return f"{chrom}:{start + 1}-{end}"

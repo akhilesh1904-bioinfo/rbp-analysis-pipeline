@@ -222,12 +222,14 @@ def test_multi_seed_metrics_and_outputs(synthetic_config):
     s = res["seed_summary"]["cnn"]["roc_auc"]
     assert len(s["values"]) == 2 and s["sd"] >= 0
     m = res["metrics"]
-    assert set(m) == {"cnn", "lr", "ensemble", "gc_baseline"}
+    assert set(m) == {"cnn", "lr", "ensemble", "gc_baseline", "dinuc_baseline"}
     assert {"pr_auc", "f1", "mcc", "brier", "confusion", "roc_auc_ci"} <= set(m["cnn"])
     assert "f1" not in m["gc_baseline"]                       # GC fraction is not a probability
     lo, hi = m["cnn"]["roc_auc_ci"]
     assert lo <= m["cnn"]["roc_auc"] <= hi
-    assert set(res["comparisons"]) == {"cnn_vs_lr", "cnn_vs_gc_baseline", "lr_vs_gc_baseline"}
+    assert set(res["comparisons"]) == {"cnn_vs_lr", "cnn_vs_gc_baseline", "lr_vs_gc_baseline",
+                                       "cnn_vs_dinuc_baseline", "lr_vs_dinuc_baseline"}
+    assert "f1" not in m["dinuc_baseline"] and 0 <= m["dinuc_baseline"]["roc_auc"] <= 1
 
     saved = json.loads((out / "SYN_metrics.json").read_text())
     assert saved["seed_summary"]["cnn"]["roc_auc"]["values"] == s["values"]
@@ -304,3 +306,40 @@ def test_expression_matched_negatives_and_extra_exclusions(synthetic_config):
     assert res["exclusion"]["padding"] == 5 and (out / "negatives_exclude.bed").exists()
     metrics = json.loads((out / "SYN_metrics.json").read_text())
     assert "expression" in metrics and "exclusion" in metrics
+
+
+@needs_tools
+def test_saved_models_predict_and_evaluate(synthetic_config, capsys):
+    """A run saves its models; predict scores a BED with them; evaluate re-tests them without retraining."""
+    from rbp_pipeline.cli import main
+    cfg_path, d = synthetic_config
+    over = ["steps.interpretation=false", "model.epochs=3", "negatives.match=dinucleotide"]
+    res = run(load_config(cfg_path, over))
+    out = d["tmp"] / "results" / "SYN"
+    card = json.loads((out / "model_card.json").read_text())
+    for f in card["files"].values():
+        assert (out / f).exists(), f
+    assert card["split"]["test_chroms"] == ["chr21", "chr22", "chrX"] and "chr1" in card["split"]["train_chroms"]
+    assert res["matching"]["pair_dinuc_dist_median"] >= 0
+
+    # predict: every input peak scored, flagged by whether the models saw its chromosome
+    assert main(["predict", "--model", str(out), "--input", str(d["peaks_bed"]), "--out", str(d["tmp"] / "scored")]) == 0
+    pred = pd.read_csv(d["tmp"] / "scored" / "predictions.csv")
+    assert len(pred) == len(pd.read_csv(d["peaks_bed"], sep="\t", header=None))
+    assert set(pred.loc[~pred.model_saw_chromosome, "chrom"]) == {"chr21", "chr22", "chrX"}
+    assert pred["cnn_prob"].between(0, 1).all()
+
+    # evaluate on the same dataset under another name, with a different split requested:
+    # the models' split is enforced, and the test-set scores reproduce the run's
+    from rbp_pipeline.pipeline import evaluate
+    cfg2 = load_config(cfg_path, over + ["name=SYN_EVAL", "split.test_chroms=[chr1]", "split.val_chroms=[chr2]"])
+    ev = evaluate(cfg2, out)
+    assert cfg2.split.test_chroms == ["chr21", "chr22", "chrX"]
+    for k in ("cnn", "lr"):
+        assert ev["metrics"][k]["roc_auc"] == pytest.approx(res["metrics"][k]["roc_auc"], abs=1e-6)
+    ev_out = d["tmp"] / "results" / "SYN_EVAL"
+    assert (ev_out / "SYN_EVAL_metrics.json").exists() and (ev_out / "SYN_EVAL_test_predictions.csv").exists()
+    assert json.loads((ev_out / "SYN_EVAL_metrics.json").read_text())["models"]["name"] == "SYN"
+
+    assert main(["predict", "--model", str(d["tmp"]), "--input", str(d["peaks_bed"]), "--out", "x"]) == 1
+    assert "model_card.json" in capsys.readouterr().err
