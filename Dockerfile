@@ -9,9 +9,18 @@ RUN micromamba install -y -n base -f /tmp/environment.yml && micromamba clean --
 
 # Use the environment without activation scripts, so `docker run image cmd` and Nextflow both find it,
 # whichever user id the container runs as.
+#
+# The Nextflow docker profile runs the container as the host user (`-u $(id -u):$(id -g)`) so output
+# files are not owned by root. That uid is not in the image's /etc/passwd, so anything that looks the
+# user up by uid fails: `getpass.getuser()` falls back to `pwd.getpwuid(os.getuid())` and raises
+# `KeyError: getpwuid(): uid not found`. PyTorch hits this when it builds its inductor cache path.
+# USER gives every such lookup an answer without a passwd entry (getpass checks the environment
+# first), and TORCHINDUCTOR_CACHE_DIR keeps PyTorch off that path altogether and in a writable place.
 ENV PATH=/opt/conda/bin:$PATH \
     HOME=/tmp \
+    USER=rbp \
     MPLCONFIGDIR=/tmp/matplotlib \
+    TORCHINDUCTOR_CACHE_DIR=/tmp/torchinductor \
     RBP_PIPELINE_NODE_DIR=/opt/rbp-node \
     PYTHONDONTWRITEBYTECODE=1
 

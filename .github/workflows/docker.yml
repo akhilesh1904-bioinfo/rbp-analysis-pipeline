@@ -34,6 +34,17 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Smoke test
         run: docker run --rm rbp-pipeline:ci rbp-pipeline --version
+      - name: Smoke test as an unmapped user id
+        # the Nextflow docker profile runs the container as the host user, whose uid has no
+        # /etc/passwd entry here; this is the call chain that broke on it (Adam -> add_param_group
+        # -> import torch._dynamo -> inductor cache_dir -> getpass.getuser)
+        run: |
+          docker run --rm -u 1001:1001 rbp-pipeline:ci python -c "
+          import getpass, torch
+          print('user:', getpass.getuser())
+          torch.optim.Adam(torch.nn.Linear(4, 1).parameters())
+          print('optimizer built as uid', __import__('os').getuid())
+          "
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
