@@ -4,6 +4,10 @@ on:
   push:
   pull_request:
 
+env:
+  # the Nextflow release CI installs and lints against; bump deliberately, not by whatever is newest
+  NXF_VER: "26.10.8"
+
 jobs:
   pytest:
     runs-on: ubuntu-latest
@@ -42,9 +46,15 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -e .
       - name: Install Nextflow
+        # NXF_VER is pinned workflow-wide: CI installed whatever was newest, and a new
+        # major (26.x) broke the run with no warning
         run: |
           curl -s https://get.nextflow.io | bash
           sudo mv nextflow /usr/local/bin/
+          nextflow -version
+      - name: Lint the workflow
+        # catches strict-syntax errors on their own, before a failure buried in a pipeline run
+        run: nextflow lint main.nf nextflow.config
       - name: Run the demo workflow
         run: nextflow run . -profile test
       - name: Check outputs
