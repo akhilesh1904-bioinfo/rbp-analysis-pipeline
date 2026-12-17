@@ -13,10 +13,9 @@
  */
 nextflow.enable.dsl = 2
 
-import org.yaml.snakeyaml.Yaml
-
 def configName(f) {
-    def data = new Yaml().load(file(f).text)
+    // fully qualified: Groovy `import` declarations are rejected by the strict Nextflow syntax
+    def data = new org.yaml.snakeyaml.Yaml().load(file(f).text)
     if (!data || !data.name) error "Config ${f} has no `name`"
     return data.name as String
 }
@@ -31,7 +30,7 @@ def readSheet(String sheet, List required) {
 }
 
 def setArgs() {
-    params.set ? params.set.toString().tokenize(',').collect { "--set ${it.trim()}" }.join(' ') : ''
+    params.set ? params.set.toString().tokenize(',').collect { s -> "--set ${s.trim()}" }.join(' ') : ''
 }
 
 process DEMO {
@@ -47,7 +46,7 @@ process DEMO {
 
 process RUN {
     tag "${name}"
-    publishDir params.outdir, mode: 'copy', saveAs: { it.replaceFirst(/^out\//, '') }
+    publishDir params.outdir, mode: 'copy', saveAs: { fn -> fn.replaceFirst(/^out\//, '') }
     cpus { Math.min(params.cpus as int, Runtime.runtime.availableProcessors()) }
 
     input:
@@ -66,7 +65,7 @@ process RUN {
 
 process EVALUATE {
     tag "${name} with ${model}"
-    publishDir params.outdir, mode: 'copy', saveAs: { it.replaceFirst(/^out\//, '') }
+    publishDir params.outdir, mode: 'copy', saveAs: { fn -> fn.replaceFirst(/^out\//, '') }
     cpus { Math.min(params.cpus as int, Runtime.runtime.availableProcessors()) }
 
     input:
@@ -109,39 +108,36 @@ workflow {
         runs_in = DEMO.out.dir.flatMap { d ->
             d.resolve('runs.csv').splitCsv(header: true).collect { r -> d.resolve(r.config as String) }
         }.map { f -> tuple(configName(f), f) }
-        evals_in = params.evaluate == false ? Channel.empty() : DEMO.out.dir.flatMap { d ->
+        evals_in = params.evaluate == false ? channel.empty() : DEMO.out.dir.flatMap { d ->
             d.resolve('evaluate.csv').splitCsv(header: true).collect { r -> tuple(r.model as String, d.resolve(r.config as String)) }
         }.map { m, f -> tuple(m, configName(f), f) }
     } else {
         def runs = readSheet(params.runs, ['config'])
-        def names = runs.collect { configName(it.config) }
-        def dupes = names.countBy { it }.findAll { it.value > 1 }.keySet()
+        def names = runs.collect { r -> configName(r.config) }
+        def dupes = names.countBy { n -> n }.findAll { _n, count -> count > 1 }.keySet()
         if (dupes) error "Configs share a name: ${dupes}. Every dataset needs its own `name`."
         def evals = params.evaluate ? readSheet(params.evaluate, ['config', 'model']) : []
         evals.each { e ->
             if (!names.contains(e.model)) error "evaluate.csv: model '${e.model}' is not the name of any config in ${params.runs} (${names})"
         }
-        def evalNames = evals.collect { configName(it.config) }
-        def clash = evalNames.findAll { names.contains(it) || evalNames.count(it) > 1 }
+        def evalNames = evals.collect { e -> configName(e.config) }
+        def clash = evalNames.findAll { n -> names.contains(n) || evalNames.count(n) > 1 }
         if (clash) error "Evaluation configs need names different from the runs and from each other: ${clash.unique()}"
         log.info "rbp-pipeline: ${runs.size()} run(s), ${evals.size()} evaluation(s) -> ${params.outdir}"
-        runs_in = Channel.fromList(runs.collect { r -> tuple(configName(r.config), file(r.config, checkIfExists: true)) })
-        evals_in = Channel.fromList(evals.collect { e -> tuple(e.model as String, configName(e.config), file(e.config, checkIfExists: true)) })
+        runs_in = channel.fromList(runs.collect { r -> tuple(configName(r.config), file(r.config, checkIfExists: true)) })
+        evals_in = channel.fromList(evals.collect { e -> tuple(e.model as String, configName(e.config), file(e.config, checkIfExists: true)) })
     }
+
+    // where the results will land (reported up front: `workflow.onComplete` is not valid strict syntax)
+    log.info "Per-dataset reports: ${params.outdir}/<name>/<name>_report.html" +
+             (params.compare ? "\nComparison: ${params.outdir}/compare/compare_report.html" : "")
 
     RUN(runs_in)
     // pair each evaluation with the finished run whose models it tests
-    to_eval = RUN.out.run.cross(evals_in) { it[0] }.map { run, ev -> tuple(run[0], run[1], ev[1], ev[2]) }
+    to_eval = RUN.out.run.cross(evals_in) { row -> row[0] }.map { run, ev -> tuple(run[0], run[1], ev[1], ev[2]) }
     EVALUATE(to_eval)
 
     if (params.compare) {
-        COMPARE(RUN.out.run.mix(EVALUATE.out.run).map { it[1] }.collect())
-    }
-}
-
-workflow.onComplete {
-    if (workflow.success) {
-        log.info "\nDone. Per-dataset reports: ${params.outdir}/<name>/<name>_report.html" +
-                 (params.compare ? "\nComparison: ${params.outdir}/compare/compare_report.html" : "")
+        COMPARE(RUN.out.run.mix(EVALUATE.out.run).map { row -> row[1] }.collect())
     }
 }
