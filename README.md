@@ -74,6 +74,28 @@ See [`example/config.yaml`](example/config.yaml) for a real configuration and [`
 
 Start with **`<name>_report.html`** in the results folder: one file with the headline numbers, a warnings box, negatives QC, all metrics and figures, what the models learned, the top held-out peaks, methods and the exact configuration.
 
+### Getting the input data
+
+Peaks come from an eCLIP experiment. For human RBPs that usually means
+[ENCODE](https://www.encodeproject.org/): search for your protein, filter the assay to **eCLIP** and the
+assembly to **GRCh38**, and open the experiment for the cell line you want. Three kinds of file are
+useful, and they map onto three config settings:
+
+| ENCODE output type | Config setting | Why |
+|---|---|---|
+| **IDR thresholded peaks** | `input` | The reproducible peak set — the positives. One file per experiment. |
+| **peaks** (unthresholded, one per replicate) | `negatives.exclude` | Every site with any signal, so negatives are not drawn from weakly bound regions that simply missed the significance cut. |
+| RNA-seq **gene quantifications** for the same cell line | `negatives.expressed_genes` | Restricts negatives to genes actually expressed there, so the model cannot separate bound from unbound by expression. |
+
+Only the first is required. The other two make the negatives considerably harder to tell apart for the
+wrong reasons, which is the whole point of the comparison — see
+[Limitations of the negatives](#limitations-of-the-negatives).
+
+The RNA-seq quantifications come from a separate ENCODE experiment on the same cell line, not from the
+eCLIP one. Take both replicates if they are there; the setting accepts a list.
+
+Every ENCODE file downloads gzipped and can be used as it comes.
+
 ### Reference files
 
 | File | Use | How to get it |
@@ -82,12 +104,27 @@ Start with **`<name>_report.html`** in the results folder: one file with the hea
 | Region BED for negatives | where negatives are drawn from | see below |
 | GTF (optional) | region annotation | GENCODE `gencode.v*.primary_assembly.annotation.gtf` |
 
+Both come from the same GENCODE release — mixing releases between the genome and the annotation is a common
+cause of coordinates that do not line up. The genome is about 3 GB compressed, so allow time:
+
+```bash
+R=50        # current GENCODE human release; any recent one works if both files match
+mkdir -p ~/ref && cd ~/ref
+curl -O "https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_$R/GRCh38.primary_assembly.genome.fa.gz"
+curl -O "https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_$R/gencode.v$R.primary_assembly.annotation.gtf.gz"
+gunzip GRCh38.primary_assembly.genome.fa.gz      # leave the genome decompressed (see below)
+samtools faidx GRCh38.primary_assembly.genome.fa # one-off index; makes sequence extraction fast
+```
+
+The GTF can stay gzipped. Check the release number at
+[gencodegenes.org/human](https://www.gencodegenes.org/human/) before running the above.
+
 Inputs may be gzipped. Peak BEDs, region BEDs, exclusion BEDs, expression tables, the GTF and the genome FASTA are all read transparently whether plain or `.gz`, so ENCODE and GENCODE downloads can be used as they come — compression is detected from the file contents, not the name. One caveat: `samtools faidx` cannot index a plain-gzip FASTA (it needs `bgzip`), so a gzipped genome falls back to reading the FASTA directly, which is slow for GRCh38. Keep the genome decompressed or bgzip-compressed; everything else can stay as downloaded.
 
 Choose the negative region set to match where your protein binds: proteins that bind mature mRNA need UTR/exon negatives, intron-binding proteins need intron negatives. The simplest option is to let the pipeline build stranded region sets from the GTF (`negatives.source: gtf`, see [Strand and region matching](#strand-and-region-matching)). To make reusable stranded BEDs for `reference.genes_bed` instead:
 
 ```bash
-rbp-pipeline make-regions --gtf gencode.v49.primary_assembly.annotation.gtf --out-dir ~/ref
+rbp-pipeline make-regions --gtf gencode.v50.primary_assembly.annotation.gtf --out-dir ~/ref
 # writes *.UTR.stranded.bed, *.exonic.stranded.bed, *.intronic.stranded.bed and *.genic.stranded.bed
 ```
 
@@ -133,7 +170,7 @@ GC is not the only shortcut. Two more are checked and controlled:
 - **Strand.** Sequences are read on the peak's strand. If a negative region is placed on a gene on the other strand, its sequence is the reverse complement of a transcript, which a model can tell apart from real mRNA. With `negatives.strand_aware: true` (default) '+' peaks are only placed in '+' regions and '-' peaks in '-' regions. This needs a strand in column 6 of `reference.genes_bed`; an unstranded file (for example exons merged across strands) triggers a warning. Build stranded files once with:
 
   ```bash
-  rbp-pipeline make-regions --gtf ~/ref/gencode.v49.primary_assembly.annotation.gtf --out-dir ~/ref
+  rbp-pipeline make-regions --gtf ~/ref/gencode.v50.primary_assembly.annotation.gtf --out-dir ~/ref
   ```
 
   or let the pipeline build them with `negatives.source: gtf`.
