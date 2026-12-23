@@ -4,6 +4,8 @@
 
 Train and evaluate sequence-based models of RNA-binding protein (RBP) binding from ENCODE eCLIP peaks, with negatives that control for length, chromosome and GC content, so reported performance reflects sequence preference rather than composition bias.
 
+It has been run on real ENCODE data: see [docs/validation.md](docs/validation.md) for results on IGF2BP1 eCLIP, including a cross-cell-line test and the limitations of the performance claims.
+
 For each protein the pipeline:
 
 1. Validates the eCLIP BED (accepts `chr1` or `1` naming; optional ENCODE significance filters; optional fixed-width window)
@@ -289,6 +291,7 @@ Dockerfile, docker/      container with every external tool
   pipeline.py            runs the steps in order
   cli.py                 `rbp-pipeline` command
 tests/                   pytest suite, including end-to-end runs on synthetic genomes
+docs/validation.md       results on real ENCODE eCLIP data, with limitations
 ```
 
 ## Tests
