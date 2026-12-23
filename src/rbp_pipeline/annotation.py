@@ -18,6 +18,7 @@ import pandas as pd
 
 from . import PipelineError
 from .genome import VALID_CHROMS
+from .io_utils import open_text
 
 log = logging.getLogger("rbp_pipeline")
 
@@ -58,7 +59,7 @@ def feature_bed_from_gtf(gtf: Path, cache_dir: Path) -> Path:
 
     log.info("  Building GTF feature index (one-off, ~1-2 min for GENCODE)...")
     unsorted = cached.with_name(f".{cached.name}.{os.getpid()}.unsorted")
-    with open(gtf) as fin, open(unsorted, "w") as fout:
+    with open_text(gtf) as fin, open(unsorted, "w") as fout:
         for line in fin:
             if line.startswith("#"):
                 continue

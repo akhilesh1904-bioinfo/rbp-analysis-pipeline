@@ -19,6 +19,7 @@ import pandas as pd
 from . import PipelineError
 from .annotation import atomic_write_text
 from .genome import VALID_CHROMS
+from .io_utils import open_text
 
 log = logging.getLogger("rbp_pipeline")
 
@@ -36,7 +37,7 @@ def gene_key(name: str) -> str:
 
 
 def _first_line(path: Path) -> str:
-    with open(path) as f:
+    with open_text(path) as f:
         for line in f:
             if line.strip() and not line.startswith("#"):
                 return line.rstrip("\n")
@@ -63,7 +64,7 @@ def read_expressed_genes(paths: Union[str, Sequence[str]], min_tpm: float = 1.0,
     if not any(kinds.values()):
         genes: Set[str] = set()
         for f in files:
-            with open(f) as fh:
+            with open_text(f) as fh:
                 for line in fh:
                     tok = line.strip().split("\t")[0].split(",")[0].strip()
                     if tok and not tok.startswith("#") and tok.lower() not in ("gene", "gene_id", "gene_name", "symbol"):
@@ -96,7 +97,7 @@ def gene_index(gtf: Path, cache_dir: Path) -> Path:
         return cached
     log.info("  Building GTF gene index (one-off)...")
     rows = []
-    with open(gtf) as f:
+    with open_text(gtf) as f:
         for line in f:
             if line.startswith("#"):
                 continue
@@ -187,7 +188,7 @@ def _six_cols(text: str, label: str) -> Iterable[str]:
 
 def bp_total(path: Path) -> int:
     n = 0
-    with open(path) as f:
+    with open_text(path) as f:
         for line in f:
             c = line.split("\t", 3)
             if len(c) >= 3 and not line.startswith("#"):

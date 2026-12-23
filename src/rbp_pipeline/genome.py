@@ -10,6 +10,7 @@ from typing import Dict, Iterable, List, Optional
 import pandas as pd
 
 from . import PipelineError
+from .io_utils import open_text
 
 log = logging.getLogger("rbp_pipeline")
 
@@ -112,7 +113,7 @@ class Genome:
         sizes = self.chrom_sizes()
         if sizes:
             return list(sizes)
-        with open(self.fasta) as f:
+        with open_text(self.fasta) as f:
             return [line[1:].split()[0] for line in f if line.startswith(">")]
 
     # ── fetching ────────────────────────────────────────────────────────────
@@ -148,7 +149,7 @@ class Genome:
     def _fetch_in_memory(self, regions: pd.DataFrame) -> Dict[str, str]:
         wanted = set(regions["chrom"])
         genome, hdr, buf = {}, None, []
-        with open(self.fasta) as f:
+        with open_text(self.fasta) as f:
             for line in f:
                 line = line.strip()
                 if line.startswith(">"):
