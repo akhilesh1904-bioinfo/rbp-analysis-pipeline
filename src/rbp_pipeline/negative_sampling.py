@@ -14,12 +14,13 @@ import pandas as pd
 from . import PipelineError
 from .annotation import bed_is_stranded
 from .genome import GRCH38_SIZES, VALID_CHROMS, Genome, dinuc_freqs, gc_fraction, normalise_chrom
+from .io_utils import open_text
 
 log = logging.getLogger("rbp_pipeline")
 
 
 def _data_lines(path: Path):
-    with open(path) as f:
+    with open_text(path) as f:
         for line in f:
             if line.strip() and not line.startswith(("#", "track", "browser")):
                 yield line

@@ -9,6 +9,7 @@ import pandas as pd
 
 from . import PipelineError
 from .genome import VALID_CHROMS, normalise_chrom
+from .io_utils import open_text
 
 log = logging.getLogger("rbp_pipeline")
 
@@ -42,7 +43,7 @@ def validate_bed(bed_path: Path, out_dir: Path,
     log.info("\n[1/9] Validating BED file...")
     rows = []
     skipped = renamed = filtered = 0
-    with open(bed_path) as f:
+    with open_text(bed_path) as f:
         for line in f:
             line = line.rstrip("\n")
             if not line.strip() or line.startswith(_HEADER_PREFIXES):
@@ -127,7 +128,7 @@ def write_cleaned_bed(df: pd.DataFrame, out_dir: Path) -> Path:
 def read_bed(path: Path, id_prefix: str) -> pd.DataFrame:
     """Read a simple BED (>=3 columns) into a DataFrame with a stable `<id_prefix>_id` per row."""
     rows = []
-    with open(path) as f:
+    with open_text(path) as f:
         for line in f:
             if not line.strip() or line.startswith(_HEADER_PREFIXES):
                 continue

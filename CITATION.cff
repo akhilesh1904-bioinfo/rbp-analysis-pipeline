@@ -5,8 +5,8 @@ type: software
 authors:
   - family-names: Naik
     given-names: Akhilesh
-version: 0.10.0
-date-released: 2026-11-28
+version: 0.11.0
+date-released: 2026-12-23
 license: MIT
 repository-code: "https://github.com/akhilesh1904-bioinfo/rbp-analysis-pipeline"
 abstract: >-

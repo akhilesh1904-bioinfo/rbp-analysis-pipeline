@@ -1,6 +1,6 @@
 """Sequence-based RNA-binding protein (RBP) binding-site analysis from eCLIP peaks."""
 
-__version__ = "0.10.1"
+__version__ = "0.11.0"
 
 
 class PipelineError(RuntimeError):

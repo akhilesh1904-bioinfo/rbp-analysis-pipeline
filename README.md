@@ -4,6 +4,8 @@
 
 Train and evaluate sequence-based models of RNA-binding protein (RBP) binding from ENCODE eCLIP peaks, with negatives that control for length, chromosome and GC content, so reported performance reflects sequence preference rather than composition bias.
 
+It has been run on real ENCODE data: see [docs/validation.md](docs/validation.md) for results on IGF2BP1 eCLIP, including a cross-cell-line test and the limitations of the performance claims.
+
 For each protein the pipeline:
 
 1. Validates the eCLIP BED (accepts `chr1` or `1` naming; optional ENCODE significance filters; optional fixed-width window)
@@ -79,6 +81,8 @@ Start with **`<name>_report.html`** in the results folder: one file with the hea
 | Genome FASTA | sequences | GENCODE `GRCh38.primary_assembly.genome.fa` (chr-prefixed names) |
 | Region BED for negatives | where negatives are drawn from | see below |
 | GTF (optional) | region annotation | GENCODE `gencode.v*.primary_assembly.annotation.gtf` |
+
+Inputs may be gzipped. Peak BEDs, region BEDs, exclusion BEDs, expression tables, the GTF and the genome FASTA are all read transparently whether plain or `.gz`, so ENCODE and GENCODE downloads can be used as they come — compression is detected from the file contents, not the name. One caveat: `samtools faidx` cannot index a plain-gzip FASTA (it needs `bgzip`), so a gzipped genome falls back to reading the FASTA directly, which is slow for GRCh38. Keep the genome decompressed or bgzip-compressed; everything else can stay as downloaded.
 
 Choose the negative region set to match where your protein binds: proteins that bind mature mRNA need UTR/exon negatives, intron-binding proteins need intron negatives. The simplest option is to let the pipeline build stranded region sets from the GTF (`negatives.source: gtf`, see [Strand and region matching](#strand-and-region-matching)). To make reusable stranded BEDs for `reference.genes_bed` instead:
 
@@ -260,6 +264,7 @@ Notes:
 ```
 src/rbp_pipeline/
   config.py              YAML config, overrides, validation
+  io_utils.py            transparent reading of plain or gzipped inputs
   genome.py              chromosome naming, FASTA access, strand-aware fetching
   preprocessing.py       BED parsing, filters, windowing
   negative_sampling.py   length/chromosome/strand(/region)-matched candidates, exclusions, GC matching, region QC
@@ -286,6 +291,7 @@ Dockerfile, docker/      container with every external tool
   pipeline.py            runs the steps in order
   cli.py                 `rbp-pipeline` command
 tests/                   pytest suite, including end-to-end runs on synthetic genomes
+docs/validation.md       results on real ENCODE eCLIP data, with limitations
 ```
 
 ## Tests
